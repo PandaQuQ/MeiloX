@@ -1758,7 +1758,7 @@ class MusicService : MediaLibraryService(),
             args: Bundle,
         ): ListenableFuture<SessionResult> {
             if (!AndroidAutoLibrary.allowsSensitiveCommands(controller, packageName)) {
-                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_PERMISSION_DENIED))
+                return Futures.immediateFuture(SessionResult(SessionError.ERROR_PERMISSION_DENIED))
             }
             val action = when (customCommand.customAction) {
                 NOTIFICATION_LEFT_COMMAND -> notificationLeftAction
