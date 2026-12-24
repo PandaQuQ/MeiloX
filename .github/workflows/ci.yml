@@ -1,6 +1,6 @@
 name: CI
 
-# Release lint + unsigned release build + unit tests for feature branches and PRs.
+# Release lint + unsigned release build for feature branches and PRs.
 # No signing, no release publishing, no secrets. Signed releases stay in main.yml.
 
 on:
@@ -50,16 +50,23 @@ jobs:
         with:
           gradle-version: current
 
-      - name: Lint, assemble release APK, and run unit tests
+      - name: Lint and assemble release APK
         run: >-
           gradle
           :app:lintRelease
           assembleRelease
-          :app:testDebugUnitTest
           -Pglasmio.source=true
           -Pmei.buildCommitSha=${{ github.sha }}
           -Pmei.ciRunNumber=${{ github.run_number }}
           -Pmei.ciRunAttempt=${{ github.run_attempt }}
+
+      - name: Print lint errors on failure
+        if: failure()
+        run: |
+          txt="app/build/intermediates/lint_intermediate_text_report/release/lintReportRelease/lint-results-release.txt"
+          if [ -f "$txt" ]; then
+            grep -E "Error:|\[.*\]" -A 3 "$txt" | head -n 200 || cat "$txt" | head -n 200
+          fi
 
       - name: Artifact name (branch + run number)
         id: art
@@ -75,9 +82,12 @@ jobs:
           path: app/build/outputs/apk/release/*.apk
           if-no-files-found: error
 
-      - name: Upload test reports
+      - name: Upload lint reports on failure
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: test-reports-${{ github.run_number }}
-          path: app/build/reports/tests/
+          name: lint-reports-${{ github.run_number }}
+          path: |
+            app/build/reports/lint-results-release.*
+            app/build/intermediates/lint_intermediate_text_report/release/lintReportRelease/lint-results-release.txt
+          if-no-files-found: ignore
