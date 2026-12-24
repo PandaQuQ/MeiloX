@@ -1,5 +1,6 @@
 package com.ljyh.mei.playback
 
+import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
 import android.os.Bundle
@@ -18,77 +19,67 @@ import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
-import com.google.gson.Gson
 import com.ljyh.mei.R
-import com.ljyh.mei.constants.CookieKey
-import com.ljyh.mei.constants.UserIdKey
-import com.ljyh.mei.data.model.eapi.HomePageResourceShow
-import com.ljyh.mei.data.model.eapi.HomePageResourceShow.Data.Block
-import com.ljyh.mei.data.model.eapi.HomePageResourceShow.Data.Block.DslData.BlockResource.Resource as HomeCardResource
-import com.ljyh.mei.data.model.eapi.HomePageResourceShow.Data.Block.DslData.HomeCommon
-import com.ljyh.mei.data.model.melox.AccountSong
-import com.ljyh.mei.data.model.melox.CloudSong
-import com.ljyh.mei.data.model.toMediaMetadata
+import com.ljyh.mei.data.model.MediaMetadata as MeiMediaMetadata
 import com.ljyh.mei.data.model.room.SourceType
-import com.ljyh.mei.data.network.Resource
-import com.ljyh.mei.data.repository.HomeRepository
-import com.ljyh.mei.data.repository.LibraryCollectionsRepository
-import com.ljyh.mei.data.repository.MeloXRepository
-import com.ljyh.mei.data.repository.PlayerRepository
-import com.ljyh.mei.data.repository.PlaylistRepository
+import com.ljyh.mei.data.model.toMediaItem
+import com.ljyh.mei.data.model.toMediaMetadata
 import com.ljyh.mei.di.repository.HistoryRepository
 import com.ljyh.mei.di.repository.SongRepository
-import com.ljyh.mei.ui.navigation.LibraryPage
-import com.ljyh.mei.ui.screen.main.home.HomePlaylistBlockCodes
-import com.ljyh.mei.ui.screen.main.home.HomeSongBlockCodes
-import com.ljyh.mei.ui.screen.main.home.homeBlockData
-import com.ljyh.mei.ui.screen.main.home.homeBlockTitle
-import com.ljyh.mei.ui.screen.main.home.parseRecommendationPlaylistId
-import com.ljyh.mei.utils.DateUtils
+import com.ljyh.mei.source.api.AlbumRef
+import com.ljyh.mei.source.api.ArtistRef
+import com.ljyh.mei.source.api.FeedKind
+import com.ljyh.mei.source.api.LibraryCollection
+import com.ljyh.mei.source.api.PageRequest
+import com.ljyh.mei.source.api.PlaylistRef
+import com.ljyh.mei.source.api.ProviderIds
+import com.ljyh.mei.source.api.SourceAlbumInfo
+import com.ljyh.mei.source.api.SourceArtistInfo
+import com.ljyh.mei.source.api.SourceCapability
+import com.ljyh.mei.source.api.SourceErrorCode
+import com.ljyh.mei.source.api.SourceException
+import com.ljyh.mei.source.api.SourceFeedCard
+import com.ljyh.mei.source.api.SourceFeedLayout
+import com.ljyh.mei.source.api.SourceFeedPage
+import com.ljyh.mei.source.api.SourceFeedSection
+import com.ljyh.mei.source.api.SourceFeedTarget
+import com.ljyh.mei.source.api.SourceItem
+import com.ljyh.mei.source.api.SourcePlaylist
+import com.ljyh.mei.source.api.Track
+import com.ljyh.mei.source.api.TrackRefCodec
+import com.ljyh.mei.source.core.SourcePreferences
+import com.ljyh.mei.source.core.SourceRouter
 import com.ljyh.mei.utils.aaBrowseCoverUrl
 import com.ljyh.mei.utils.aaNowPlayingCoverUrl
-import com.ljyh.mei.utils.dataStore
-import com.ljyh.mei.utils.get
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import timber.log.Timber
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Android Auto browse tree matching the phone bottom bar (designer checklist):
- * 首页 · 发现 · 媒体库 · 最近播放
+ * Android Auto / Media3 [androidx.media3.session.MediaLibraryService] browse tree backed by
+ * MeiloX's v2 multi-source router and local Room repositories.
  *
- * 媒体库: 歌单 / 专辑 / 歌曲 / 下载 / 云盘 as GROUP_TITLE under the tab (no intermediate
- * section level) so the tree stays ≤3 levels: tab → list → playable.
- * 发现: playlists/charts in GRID with category GROUP_TITLE (no category intermediate).
- *
- * Custom player buttons (like / repeat / shuffle) are intentionally out of scope (step 3).
+ * Hierarchy (<= 3 levels):
+ * - Root: Home, Explore, Library, History
+ * - Home: active source's HOME feed sections (cards, playlists, albums, tracks)
+ * - Explore: active source's DISCOVER feed sections + categories
+ * - Library: flat shortcuts (Liked Songs, Local/Downloads) + Created/Saved Playlists + Saved Albums
+ * - History: recent local playback history (also returned for AA `isRecent` resumption)
  */
 @UnstableApi
 class AndroidAutoLibrary(
     private val context: Context,
     private val scope: CoroutineScope,
+    private val sourceRouter: SourceRouter,
+    private val sourcePreferences: SourcePreferences,
     private val historyRepository: HistoryRepository,
-    private val libraryCollections: LibraryCollectionsRepository,
-    private val playlistRepository: PlaylistRepository,
-    private val meloXRepository: MeloXRepository,
-    private val playerRepository: PlayerRepository,
-    private val homeRepository: HomeRepository,
     private val songRepository: SongRepository,
 ) {
-    private val gson = Gson()
-
-    /**
-     * Last [onGetChildren] pages keyed by parentId. Used to expand a tapped track into the
-     * full parent queue without a second network round-trip when still warm.
-     */
     private val childrenCache = ConcurrentHashMap<String, List<MediaItem>>()
+    private val trackCache = ConcurrentHashMap<String, MeiMediaMetadata>()
 
-    /** Last MediaLibrary browser package — used when granting artwork content:// read. */
     @Volatile
     private var lastBrowserPackage: String? = null
 
@@ -96,45 +87,41 @@ class AndroidAutoLibrary(
         controller: MediaSession.ControllerInfo,
         params: LibraryParams?,
     ): ListenableFuture<LibraryResult<MediaItem>> {
-        // Open to every controller — car hosts may use unexpected package/uid or legacy MediaBrowserCompat.
         lastBrowserPackage = controller.packageName
         return try {
+            val rootExtras = Bundle().apply {
+                putBoolean(EXTRAS_KEY_CONTENT_STYLE_SUPPORTED, true)
+                putInt(
+                    MediaConstants.EXTRAS_KEY_CONTENT_STYLE_BROWSABLE,
+                    MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_GRID_ITEM,
+                )
+                putInt(
+                    MediaConstants.EXTRAS_KEY_CONTENT_STYLE_PLAYABLE,
+                    MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM,
+                )
+            }
+            val resultParams = LibraryParams.Builder()
+                .setRecent(params?.isRecent == true)
+                .setOffline(params?.isOffline == true)
+                .setSuggested(params?.isSuggested == true)
+                .setExtras(rootExtras)
+                .build()
             if (params?.isRecent == true) {
-                // AA asks for the recent root on connect for resumption; never error here.
                 val recent = browsableItem(
                     mediaId = HISTORY,
                     title = context.getString(R.string.app_tab_library_history),
                 )
-                recordDiag(controller, "onGetLibraryRoot", "isRecent", "success:HISTORY")
-                Futures.immediateFuture(LibraryResult.ofItem(recent, params))
+                Futures.immediateFuture(LibraryResult.ofItem(recent, resultParams))
             } else {
-                val extras = Bundle().apply {
-                    putInt(
-                        MediaConstants.EXTRAS_KEY_CONTENT_STYLE_BROWSABLE,
-                        MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_GRID_ITEM,
-                    )
-                    putInt(
-                        MediaConstants.EXTRAS_KEY_CONTENT_STYLE_PLAYABLE,
-                        MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM,
-                    )
-                }
                 val root = browsableItem(
                     mediaId = ROOT,
                     title = context.getString(R.string.app_name),
-                    extras = extras,
+                    extras = rootExtras,
                 )
-                recordDiag(controller, "onGetLibraryRoot", "root", "success:ROOT")
-                Futures.immediateFuture(LibraryResult.ofItem(root, params))
+                Futures.immediateFuture(LibraryResult.ofItem(root, resultParams))
             }
         } catch (error: Exception) {
             Timber.tag(TAG).e(error, "onGetLibraryRoot failed (isRecent=%s)", params?.isRecent)
-            recordDiag(
-                controller,
-                "onGetLibraryRoot",
-                if (params?.isRecent == true) "isRecent" else "root",
-                "exception:${error.message}",
-            )
-            // Cold-start / process-isolation failures must not break AA connect.
             val fallbackId = if (params?.isRecent == true) HISTORY else ROOT
             val fallbackTitle = if (params?.isRecent == true) {
                 context.getString(R.string.app_tab_library_history)
@@ -160,14 +147,10 @@ class AndroidAutoLibrary(
             try {
                 val items = loadChildren(parentId)
                 val pageItems = paginate(items, page, pageSize)
-                // Warm artwork disk cache off the binder path so AA openFile usually hits.
                 ArtworkContentProvider.prefetchBrowseFromItems(context, pageItems)
-                recordDiag(controller, "onGetChildren", parentId, "success:${pageItems.size}")
                 future.set(LibraryResult.ofItemList(pageItems, params))
             } catch (error: Exception) {
                 Timber.tag(TAG).e(error, "onGetChildren failed for %s", parentId)
-                recordDiag(controller, "onGetChildren", parentId, "exception:${error.message}")
-                // Prefer empty-but-successful over error so the car launcher keeps the app.
                 future.set(LibraryResult.ofItemList(ImmutableList.of(), params))
             }
         }
@@ -184,15 +167,12 @@ class AndroidAutoLibrary(
             try {
                 val item = resolveItem(mediaId)
                 if (item != null) {
-                    recordDiag(controller, "onGetItem", mediaId, "success")
                     future.set(LibraryResult.ofItem(item, /* params= */ null))
                 } else {
-                    recordDiag(controller, "onGetItem", mediaId, "error:BAD_VALUE")
                     future.set(LibraryResult.ofError(SessionError.ERROR_BAD_VALUE))
                 }
             } catch (error: Exception) {
                 Timber.tag(TAG).e(error, "onGetItem failed for %s", mediaId)
-                recordDiag(controller, "onGetItem", mediaId, "exception:${error.message}")
                 future.set(LibraryResult.ofError(SessionError.ERROR_UNKNOWN))
             }
         }
@@ -203,10 +183,8 @@ class AndroidAutoLibrary(
         controller: MediaSession.ControllerInfo,
         query: String,
         params: LibraryParams?,
-    ): ListenableFuture<LibraryResult<Void>> {
-        recordDiag(controller, "onSearch", query, "success:empty")
-        return Futures.immediateFuture(LibraryResult.ofVoid(params))
-    }
+    ): ListenableFuture<LibraryResult<Void>> =
+        Futures.immediateFuture(LibraryResult.ofVoid(params))
 
     fun onGetSearchResult(
         controller: MediaSession.ControllerInfo,
@@ -214,12 +192,9 @@ class AndroidAutoLibrary(
         page: Int,
         pageSize: Int,
         params: LibraryParams?,
-    ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
-        recordDiag(controller, "onGetSearchResult", query, "success:empty")
-        return Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.of(), params))
-    }
+    ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> =
+        Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.of(), params))
 
-    /** Resolve browse / AA media items into playable [MediaItem]s for the existing playback path. */
     fun resolvePlayableItems(mediaItems: List<MediaItem>): ListenableFuture<List<MediaItem>> {
         val future = SettableFuture.create<List<MediaItem>>()
         scope.launch {
@@ -233,11 +208,6 @@ class AndroidAutoLibrary(
         return future
     }
 
-    /**
-     * Expand a browse tap into the full parent queue (playlist / album / daily / history / …),
-     * starting at the tapped song. Playback [MediaItem.mediaId] stays the bare song id so
-     * [MediaUriProvider] and the phone path keep working.
-     */
     fun resolveSetMediaItems(
         mediaItems: List<MediaItem>,
         startIndex: Int,
@@ -260,7 +230,6 @@ class AndroidAutoLibrary(
         startIndex: Int,
         startPositionMs: Long,
     ): MediaSession.MediaItemsWithStartPosition {
-        // Multi-item requests (rare from AA) — just resolve each; do not invent a parent.
         if (mediaItems.size != 1) {
             val resolved = mediaItems.map { resolvePlayable(it) }
             val index = startIndex.coerceIn(0, (resolved.size - 1).coerceAtLeast(0))
@@ -271,7 +240,6 @@ class AndroidAutoLibrary(
         val expanded = if (!parentId.isNullOrBlank()) {
             queueFromParent(parentId, songId, requested)
         } else {
-            // Bare song id: try last browse pages (home song blocks, etc.).
             queueFromCachedParents(songId, requested)
         }
         if (expanded != null) {
@@ -291,9 +259,7 @@ class AndroidAutoLibrary(
         requested: MediaItem,
     ): Pair<List<MediaItem>, Int>? {
         val browseItems = loadChildrenCached(parentId)
-        // Mixed tab parents (Home / Explore / Library) hold several song blocks — only queue
-        // playable siblings that share the tapped item's CONTENT_STYLE_GROUP_TITLE.
-        val sourceItems = if (parentId == HOME || parentId == EXPLORE || parentId == LIBRARY) {
+        val sourceItems = if (parentId == HOME || parentId == EXPLORE || parentId == LIBRARY || parentId.startsWith(EXPLORE_CAT_PREFIX)) {
             val match = browseItems.firstOrNull {
                 it.mediaMetadata.isPlayable == true && songIdFromMediaId(it.mediaId) == songId
             } ?: return null
@@ -310,9 +276,7 @@ class AndroidAutoLibrary(
         val playables = playableQueueItems(sourceItems, requested)
         if (playables.isEmpty()) return null
         val index = playables.indexOfFirst { it.mediaId == songId }.takeIf { it >= 0 }
-            ?: playables.indexOfFirst {
-                songIdFromMediaId(it.mediaId) == songId
-            }.takeIf { it >= 0 }
+            ?: playables.indexOfFirst { songIdFromMediaId(it.mediaId) == songId }.takeIf { it >= 0 }
             ?: 0
         return playables to index
     }
@@ -321,11 +285,9 @@ class AndroidAutoLibrary(
         songId: String,
         requested: MediaItem,
     ): Pair<List<MediaItem>, Int>? {
-        // Prefer the parent whose cached children contain this song (most recent wins via scan).
         val entries = childrenCache.entries.toList().asReversed()
         for ((parentId, children) in entries) {
-            if (parentId == ROOT || parentId == HOME || parentId == EXPLORE || parentId == LIBRARY) {
-                // Mixed tabs: only queue playable siblings that share the same group title.
+            if (parentId == ROOT || parentId == HOME || parentId == EXPLORE || parentId == LIBRARY || parentId.startsWith(EXPLORE_CAT_PREFIX)) {
                 val match = children.firstOrNull {
                     it.mediaMetadata.isPlayable == true && songIdFromMediaId(it.mediaId) == songId
                 } ?: continue
@@ -340,12 +302,13 @@ class AndroidAutoLibrary(
                 val index = playables.indexOfFirst { it.mediaId == songId }.takeIf { it >= 0 } ?: 0
                 if (playables.isNotEmpty()) return playables to index
             } else {
-                val has = children.any {
+                val hasSong = children.any {
                     it.mediaMetadata.isPlayable == true && songIdFromMediaId(it.mediaId) == songId
                 }
-                if (has) {
-                    return queueFromParent(parentId, songId, requested)
-                }
+                if (!hasSong) continue
+                val playables = playableQueueItems(children, requested)
+                val index = playables.indexOfFirst { it.mediaId == songId }.takeIf { it >= 0 } ?: 0
+                if (playables.isNotEmpty()) return playables to index
             }
         }
         return null
@@ -361,7 +324,6 @@ class AndroidAutoLibrary(
             if (item.mediaId == LOGIN_ID || item.mediaId == EMPTY_ID || item.mediaId == ERROR_ID) continue
             out += resolvePlayable(item)
         }
-        // If the tapped item somehow wasn't in the parent list, still include it.
         val reqSong = songIdFromMediaId(requested.mediaId)
         if (out.none { it.mediaId == reqSong }) {
             out.add(0, resolvePlayable(requested))
@@ -381,759 +343,593 @@ class AndroidAutoLibrary(
             parentId == EXPLORE -> exploreChildren()
             parentId == LIBRARY -> libraryFlatChildren()
             parentId == HISTORY -> recentTracks(parentId = HISTORY)
-            // Legacy section ids (pre-flatten) still resolve for any cached MediaIds.
-            parentId == LIB_PLAYLISTS -> playlistChildren()
-            parentId == LIB_ALBUMS -> albumChildren()
-            parentId == LIB_SONGS -> likedTracks(parentId = LIB_SONGS)
+            parentId == LIB_SONGS -> likedTracks(parentId = LIB_SONGS, providerId = null)
+            parentId.startsWith(LIB_SONGS_PREFIX) ->
+                likedTracks(parentId = parentId, providerId = parentId.removePrefix(LIB_SONGS_PREFIX))
             parentId == LIB_DOWNLOADS -> downloadTracks(parentId = LIB_DOWNLOADS)
-            parentId == LIB_CLOUD -> cloudTracks(parentId = LIB_CLOUD)
-            parentId == HOME_DAILY -> dailyRecommendTracks(parentId = HOME_DAILY)
-            parentId.startsWith(EXPLORE_CAT_PREFIX) ->
-                explorePlaylists(
-                    Uri.decode(parentId.removePrefix(EXPLORE_CAT_PREFIX)),
-                    groupTitle = Uri.decode(parentId.removePrefix(EXPLORE_CAT_PREFIX)),
-                )
-            parentId.startsWith(PLAYLIST_PREFIX) ->
-                playlistTracks(parentId.removePrefix(PLAYLIST_PREFIX), parentId = parentId)
-            parentId.startsWith(ALBUM_PREFIX) ->
-                albumTracks(parentId.removePrefix(ALBUM_PREFIX), parentId = parentId)
+            parentId.startsWith(PLAYLIST_PREFIX) -> {
+                val ref = parseContentRef(parentId.removePrefix(PLAYLIST_PREFIX))
+                if (ref != null) playlistTracks(parentId, PlaylistRef(ref.first, ref.second)) else listOf(emptyItem())
+            }
+            parentId.startsWith(ALBUM_PREFIX) -> {
+                val ref = parseContentRef(parentId.removePrefix(ALBUM_PREFIX))
+                if (ref != null) albumTracks(parentId, AlbumRef(ref.first, ref.second)) else listOf(emptyItem())
+            }
+            parentId.startsWith(ARTIST_PREFIX) -> {
+                val ref = parseContentRef(parentId.removePrefix(ARTIST_PREFIX))
+                if (ref != null) artistTracks(parentId, ArtistRef(ref.first, ref.second)) else listOf(emptyItem())
+            }
+            parentId.startsWith(EXPLORE_CAT_PREFIX) -> {
+                val parsed = parseContentRef(parentId.removePrefix(EXPLORE_CAT_PREFIX))
+                if (parsed != null) exploreCategoryChildren(parentId, parsed.first, parsed.second) else listOf(emptyItem())
+            }
             else -> emptyList()
         }
-        if (parentId.isNotEmpty() && items.isNotEmpty()) {
+        if (items.isNotEmpty() && items.none { it.mediaId == ERROR_ID }) {
             childrenCache[parentId] = items
         }
         return items
     }
 
-    private suspend fun resolveItem(mediaId: String): MediaItem? {
-        val (parentId, songId) = parseTrackMediaId(mediaId)
-        if (!parentId.isNullOrBlank()) {
-            loadChildrenCached(parentId).firstOrNull {
-                songIdFromMediaId(it.mediaId) == songId || it.mediaId == mediaId
-            }?.let { return it }
-            return resolveTrackById(songId)
-        }
-        return when {
-            mediaId == ROOT -> browsableItem(ROOT, context.getString(R.string.app_name))
-            mediaId in setOf(HOME, EXPLORE, LIBRARY, HISTORY) ->
-                rootTabs().firstOrNull { it.mediaId == mediaId }
-            mediaId in setOf(LIB_PLAYLISTS, LIB_ALBUMS, LIB_SONGS, LIB_DOWNLOADS, LIB_CLOUD) ->
-                libraryChildren().firstOrNull { it.mediaId == mediaId }
-            mediaId == HOME_DAILY ->
-                browsableItem(HOME_DAILY, DateUtils.getGreeting(), grid = false)
-            mediaId.startsWith(EXPLORE_CAT_PREFIX) ||
-                mediaId.startsWith(PLAYLIST_PREFIX) ||
-                mediaId.startsWith(ALBUM_PREFIX) -> {
-                val parent = when {
-                    mediaId.startsWith(EXPLORE_CAT_PREFIX) -> EXPLORE
-                    mediaId.startsWith(PLAYLIST_PREFIX) -> LIB_PLAYLISTS
-                    else -> LIB_ALBUMS
-                }
-                loadChildren(parent).firstOrNull { it.mediaId == mediaId }
-            }
-            else -> resolveTrackById(mediaId)
-        }
-    }
-
-    private suspend fun resolvePlayable(item: MediaItem): MediaItem {
-        val songId = songIdFromMediaId(item.mediaId)
-        val existing = item.localConfiguration?.tag
-        if (existing is com.ljyh.mei.data.model.MediaMetadata) {
-            return item.forPlayback(songId).withNowPlayingArtwork()
-        }
-        val title = item.mediaMetadata.title
-        if (item.localConfiguration != null && !title.isNullOrBlank()) {
-            return item.forPlayback(songId).withNowPlayingArtwork()
-        }
-        return resolveTrackById(songId) ?: item.forPlayback(songId)
-    }
-
-    /** Ensure ExoPlayer / MediaUriProvider see the bare NetEase song id as [MediaItem.mediaId]. */
-    private fun MediaItem.forPlayback(songId: String = songIdFromMediaId(mediaId)): MediaItem {
-        if (mediaId == songId && localConfiguration?.uri?.toString() == songId) return this
-        val tag = localConfiguration?.tag
-        val builder = buildUpon()
-            .setMediaId(songId)
-            .setUri(songId)
-            .setCustomCacheKey(songId)
-        if (tag != null) builder.setTag(tag)
-        return builder.build()
-    }
-
     private fun rootTabs(): List<MediaItem> = listOf(
-        // BROWSABLE=GRID on these parents → playlist/album covers render as a grid in AA.
-        tabItem(HOME, R.string.app_tab_home, R.drawable.ic_aa_tab_home, gridChildren = true),
-        tabItem(EXPLORE, R.string.app_tab_explore, R.drawable.ic_aa_tab_explore, gridChildren = true),
-        tabItem(LIBRARY, R.string.app_tab_library, R.drawable.ic_aa_tab_library, gridChildren = true),
-        tabItem(HISTORY, R.string.app_tab_library_history, R.drawable.ic_aa_tab_history, gridChildren = false),
+        rootTab(HOME, R.string.app_tab_home, R.drawable.ic_aa_tab_home),
+        rootTab(EXPLORE, R.string.app_tab_explore, R.drawable.ic_aa_tab_explore),
+        rootTab(LIBRARY, R.string.app_tab_library, R.drawable.ic_aa_tab_library),
+        rootTab(HISTORY, R.string.app_tab_library_history, R.drawable.ic_aa_tab_history),
     )
 
-    private fun libraryChildren(): List<MediaItem> = listOf(
-        // Designer order: 歌单 / 专辑 / 歌曲 / 下载 / 云盘 (no podcasts)
-        sectionItem(LIB_PLAYLISTS, LibraryPage.Playlists.titleRes, gridChildren = true),
-        sectionItem(LIB_ALBUMS, LibraryPage.Albums.titleRes, gridChildren = true),
-        sectionItem(LIB_SONGS, LibraryPage.Songs.titleRes, gridChildren = false),
-        sectionItem(LIB_DOWNLOADS, LibraryPage.Downloads.titleRes, gridChildren = false),
-        sectionItem(LIB_CLOUD, LibraryPage.Cloud.titleRes, gridChildren = false),
-    )
-
-    private suspend fun homeChildren(): List<MediaItem> {
-        if (!isLoggedIn()) return listOf(loginRequiredItem())
-        return when (val page = homeRepository.getHomePageResourceShow(refresh = false)) {
-            is Resource.Success -> {
-                val items = ArrayList<MediaItem>()
-                for (block in page.data) {
-                    items += homeBlockItems(block)
-                }
-                items.ifEmpty {
-                    listOf(messageItem(EMPTY_ID, context.getString(R.string.android_auto_empty)))
-                }
-            }
-            is Resource.Error -> listOf(
-                messageItem(
-                    ERROR_ID,
-                    page.message.ifBlank { context.getString(R.string.android_auto_error) },
-                ),
+    private fun rootTab(
+        mediaId: String,
+        @StringRes titleRes: Int,
+        @DrawableRes iconRes: Int,
+    ): MediaItem {
+        val extras = Bundle().apply {
+            putInt(
+                MediaConstants.EXTRAS_KEY_CONTENT_STYLE_BROWSABLE,
+                MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_GRID_ITEM,
             )
-            Resource.Loading -> listOf(
-                messageItem(EMPTY_ID, context.getString(R.string.android_auto_empty)),
+            putInt(
+                MediaConstants.EXTRAS_KEY_CONTENT_STYLE_PLAYABLE,
+                MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM,
             )
         }
-    }
-
-    private fun homeBlockItems(block: Block): List<MediaItem> {
-        val blockData = homeBlockData(block) ?: return emptyList()
-        return when (block.positionCode) {
-            "PAGE_RECOMMEND_DAILY_RECOMMEND" -> {
-                val groupTitle = DateUtils.getGreeting()
-                val resources = blockData.get("resources")
-                    ?.takeIf { it.isJsonArray }
-                    ?.asJsonArray
-                    ?.mapNotNull { element ->
-                        runCatching {
-                            gson.fromJson(element.asJsonObject, HomeCardResource::class.java)
-                        }.getOrNull()
-                    }
-                    .orEmpty()
-                resources.mapNotNull { resource ->
-                    dailyResourceItem(resource, groupTitle)
-                }
-            }
-            in HomePlaylistBlockCodes -> {
-                val groupTitle = homeBlockTitle(blockData, block.positionCode)
-                    ?: if (block.positionCode == "PAGE_RECOMMEND_RADAR") "雷达歌单" else null
-                    ?: return emptyList()
-                val resourceArray = if (block.positionCode == "PAGE_RECOMMEND_RADAR") {
-                    blockData.get("resources") ?: blockData.get("blockResource")
-                } else {
-                    blockData.get("resources")
-                }?.takeIf { it.isJsonArray }?.asJsonArray ?: return emptyList()
-                var resources = resourceArray.mapNotNull { element ->
-                    runCatching {
-                        gson.fromJson(element.asJsonObject, HomeCardResource::class.java)
-                    }.getOrNull()
-                }
-                if (block.positionCode == "PAGE_RECOMMEND_MY_SHEET") {
-                    resources = resources.dropLast(1)
-                }
-                resources.mapNotNull { resource ->
-                    val playlistId = resource.resourceId.takeIf { it.isNotBlank() && it != "null" }
-                        ?: return@mapNotNull null
-                    browsableItem(
-                        mediaId = PLAYLIST_PREFIX + playlistId,
-                        title = resource.title.ifBlank { playlistId },
-                        artworkUri = browseArtwork(resource.coverImg),
-                        grid = true,
-                        groupTitle = groupTitle,
-                    )
-                }
-            }
-            in HomeSongBlockCodes -> {
-                val groupTitle = homeBlockTitle(blockData, block.positionCode) ?: return emptyList()
-                val pages = blockData.get("content")
-                    ?.takeIf { it.isJsonObject }?.asJsonObject
-                    ?.get("items")?.takeIf { it.isJsonArray }?.asJsonArray
-                    ?: return emptyList()
-                val songs = pages.flatMap { page ->
-                    page.takeIf { it.isJsonObject }?.asJsonObject
-                        ?.get("items")?.takeIf { it.isJsonArray }?.asJsonArray
-                        ?.mapNotNull { element ->
-                            runCatching {
-                                gson.fromJson(
-                                    element.asJsonObject,
-                                    HomeCommon.Content.Item.Item::class.java,
-                                )
-                            }.getOrNull()
-                        }
-                        .orEmpty()
-                }
-                songs.mapNotNull { song ->
-                    val id = song.resourceId.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                    playableFromParts(
-                        id = id,
-                        title = song.title,
-                        artists = song.artistName.splitArtistNames(),
-                        coverUrl = song.coverUrl,
-                        groupTitle = groupTitle,
-                    )
-                }
-            }
-            else -> emptyList()
-        }
-    }
-
-    private fun dailyResourceItem(resource: HomeCardResource, groupTitle: String): MediaItem? {
-        return when (resource.resourceType) {
-            "dailySongs" -> browsableItem(
-                mediaId = HOME_DAILY,
-                title = resource.singleLineTitle?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: resource.title.trim().ifBlank { DateUtils.getGreeting() },
-                artworkUri = browseArtwork(resource.coverImg),
-                grid = true,
-                groupTitle = groupTitle,
+        return MediaItem.Builder()
+            .setMediaId(mediaId)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(context.getString(titleRes))
+                    .setIsBrowsable(true)
+                    .setIsPlayable(false)
+                    .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
+                    .setArtworkUri(resourceUri(iconRes))
+                    .setExtras(extras)
+                    .build(),
             )
-            "playList" -> {
-                val id = resource.resourceId.takeIf { it.isNotBlank() } ?: return null
-                browsableItem(
-                    mediaId = PLAYLIST_PREFIX + id,
-                    title = resource.singleLineTitle?.trim()?.takeIf { it.isNotEmpty() }
-                        ?: resource.title.trim().ifBlank { id },
-                    artworkUri = browseArtwork(resource.coverImg),
-                    grid = true,
-                    groupTitle = groupTitle,
-                )
-            }
-            "nonstandard" -> {
-                val playlistId = parseRecommendationPlaylistId(resource.action, resource.playBtnData)
-                    ?: return null
-                browsableItem(
-                    mediaId = PLAYLIST_PREFIX + playlistId,
-                    title = resource.singleLineTitle?.trim()?.takeIf { it.isNotEmpty() }
-                        ?: resource.title.trim().ifBlank { playlistId.toString() },
-                    artworkUri = browseArtwork(resource.coverImg),
-                    grid = true,
-                    groupTitle = groupTitle,
-                )
-            }
-            else -> null // FM / podcast / star / similar* — not mapped in this PR
-        }
-    }
-
-    private suspend fun dailyRecommendTracks(parentId: String = HOME_DAILY): List<MediaItem> {
-        if (!isLoggedIn()) return listOf(loginRequiredItem())
-        return when (val result = playlistRepository.getEveryDayRecommendSongs()) {
-            is Resource.Success -> result.data.data.dailySongs
-                .map { it.toMediaMetadata().toPlayableMediaItem(parentId = parentId) }
-                .ifEmpty { listOf(messageItem(EMPTY_ID, context.getString(R.string.android_auto_empty))) }
-            is Resource.Error -> listOf(
-                messageItem(
-                    ERROR_ID,
-                    result.message.ifBlank { context.getString(R.string.android_auto_error) },
-                ),
-            )
-            Resource.Loading -> listOf(
-                messageItem(EMPTY_ID, context.getString(R.string.android_auto_empty)),
-            )
-        }
-    }
-
-    /**
-     * 发现 flattened to ≤3 levels: Explore → playlists (GRID + category group titles) → tracks.
-     * No intermediate category nodes.
-     */
-    private suspend fun exploreChildren(): List<MediaItem> {
-        if (!isLoggedIn()) return listOf(loginRequiredItem())
-        val items = coroutineScope {
-            EXPLORE_FLAT_GROUPS.map { category ->
-                async {
-                    explorePlaylists(category, groupTitle = category, limit = 12)
-                        .contentOnly()
-                }
-            }.awaitAll().flatten()
-        }
-        return items.ifEmpty {
-            listOf(messageItem(EMPTY_ID, context.getString(R.string.android_auto_empty)))
-        }
-    }
-
-    private suspend fun explorePlaylists(
-        category: String,
-        groupTitle: String? = null,
-        limit: Int = 30,
-    ): List<MediaItem> {
-        if (!isLoggedIn()) return listOf(loginRequiredItem())
-        val normalized = if (category == "排行榜") "榜单" else category
-        return when (val result = playlistRepository.getHighQualityPlaylist(normalized, limit = limit)) {
-            is Resource.Success -> result.data.playlists.map { playlist ->
-                browsableItem(
-                    mediaId = PLAYLIST_PREFIX + playlist.id,
-                    title = playlist.name,
-                    subtitle = playlist.creator.nickname,
-                    artworkUri = browseArtwork(playlist.coverImgUrl),
-                    grid = true,
-                    groupTitle = groupTitle,
-                )
-            }.ifEmpty {
-                listOf(messageItem(EMPTY_ID, context.getString(R.string.android_auto_empty)))
-            }
-            is Resource.Error -> listOf(
-                messageItem(
-                    ERROR_ID,
-                    result.message.ifBlank { context.getString(R.string.android_auto_error) },
-                ),
-            )
-            Resource.Loading -> listOf(
-                messageItem(EMPTY_ID, context.getString(R.string.android_auto_empty)),
-            )
-        }
-    }
-
-    /**
-     * 媒体库 flattened: Library → playlists/albums/songs (with 歌单/专辑/… group titles) → tracks.
-     * Keeps designer section names as GROUP_TITLE rather than an extra browsable level.
-     */
-    private suspend fun libraryFlatChildren(): List<MediaItem> {
-        val out = ArrayList<MediaItem>()
-        val playlistsTitle = context.getString(LibraryPage.Playlists.titleRes)
-        val albumsTitle = context.getString(LibraryPage.Albums.titleRes)
-        val songsTitle = context.getString(LibraryPage.Songs.titleRes)
-        val downloadsTitle = context.getString(LibraryPage.Downloads.titleRes)
-        val cloudTitle = context.getString(LibraryPage.Cloud.titleRes)
-
-        if (isLoggedIn()) {
-            out += playlistChildren().contentOnly().map { it.withGroupTitle(playlistsTitle) }
-            out += albumChildren().contentOnly().map { it.withGroupTitle(albumsTitle) }
-            out += likedTracks().contentOnly().map { it.withGroupTitle(songsTitle) }
-            out += cloudTracks().contentOnly().map { it.withGroupTitle(cloudTitle) }
-        }
-        out += downloadTracks().contentOnly().map { it.withGroupTitle(downloadsTitle) }
-
-        if (out.isNotEmpty()) return out
-        if (!isLoggedIn()) return listOf(loginRequiredItem())
-        return listOf(messageItem(EMPTY_ID, context.getString(R.string.android_auto_empty)))
-    }
-
-    private fun List<MediaItem>.contentOnly(): List<MediaItem> =
-        filterNot { it.mediaId == LOGIN_ID || it.mediaId == EMPTY_ID || it.mediaId == ERROR_ID }
-
-    private fun MediaItem.withGroupTitle(groupTitle: String): MediaItem {
-        val extras = Bundle(mediaMetadata.extras ?: Bundle()).apply {
-            putString(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE, groupTitle)
-        }
-        return buildUpon()
-            .setMediaMetadata(mediaMetadata.buildUpon().setExtras(extras).build())
             .build()
     }
 
-    private suspend fun recentTracks(parentId: String = HISTORY): List<MediaItem> {
-        val local = historyRepository.getRecentSongs(limit = 50).map { history ->
-            history.song.toMediaMetadata().toPlayableMediaItem(parentId = parentId)
-        }
-        if (local.isNotEmpty()) return local
-        if (!isLoggedIn()) return listOf(loginRequiredItem())
-        return runCatching {
-            meloXRepository.recentSongs(limit = 50).map { it.toPlayableMediaItem(parentId = parentId) }
-        }.getOrElse {
-            Timber.tag(TAG).w(it, "remote recent songs failed")
-            listOf(messageItem(ERROR_ID, context.getString(R.string.android_auto_error)))
-        }.ifEmpty {
-            listOf(messageItem(EMPTY_ID, context.getString(R.string.android_auto_empty)))
-        }
+    private suspend fun activeBrowseProviderId(): String? {
+        sourceRouter.registry.awaitInitialized()
+        val preferred = sourcePreferences.snapshot().preferredBrowseProvider
+        val providers = sourceRouter.registry.providers.value
+        val preferredProvider = providers.firstOrNull { it.id == preferred }
+        if (preferredProvider != null) return preferredProvider.id
+        return providers.firstOrNull { it.id != ProviderIds.LOCAL }?.id
+            ?: providers.firstOrNull()?.id
     }
 
-    private suspend fun playlistChildren(): List<MediaItem> {
-        val account = currentAccount() ?: return listOf(loginRequiredItem())
-        return runCatching {
-            libraryCollections.allPlaylists(account)
-                .filterNot { it.specialType == 5 && it.creator.userId.toString() == account.userId }
-                .map { playlist ->
-                    val owned = playlist.userId.toString() == account.userId ||
-                        playlist.creator.userId.toString() == account.userId
-                    browsableItem(
-                        mediaId = PLAYLIST_PREFIX + playlist.id,
-                        title = playlist.name,
-                        subtitle = if (owned) {
-                            context.getString(R.string.android_auto_track_count, playlist.trackCount)
-                        } else {
-                            playlist.creator.nickname
-                        },
-                        artworkUri = browseArtwork(playlist.coverImgUrl),
-                        grid = true,
-                    )
-                }
-        }.getOrElse {
-            Timber.tag(TAG).w(it, "playlists failed")
-            listOf(messageItem(ERROR_ID, context.getString(R.string.android_auto_error)))
-        }.ifEmpty {
-            listOf(messageItem(EMPTY_ID, context.getString(R.string.android_auto_empty)))
+    private suspend fun homeChildren(): List<MediaItem> {
+        val providerId = activeBrowseProviderId() ?: return listOf(emptyItem())
+        return try {
+            val page = sourceRouter.getFeed(providerId, FeedKind.HOME)
+            val items = feedPageToMediaItems(HOME, page)
+            items.ifEmpty { listOf(emptyItem()) }
+        } catch (error: SourceException) {
+            handleSourceError("homeChildren", error)
+        } catch (error: Exception) {
+            Timber.tag(TAG).e(error, "homeChildren failed")
+            listOf(errorItem())
         }
     }
 
-    private suspend fun albumChildren(): List<MediaItem> {
-        val account = currentAccount() ?: return listOf(loginRequiredItem())
-        return runCatching {
-            val collected = ArrayList<MediaItem>()
-            var offset = 0
-            do {
-                val page = libraryCollections.albums(account, offset)
-                collected += page.items.map { album ->
-                    browsableItem(
-                        mediaId = ALBUM_PREFIX + album.id,
-                        title = album.title,
-                        subtitle = album.artist.joinToString(" / ") { it.name },
-                        artworkUri = browseArtwork(album.cover),
-                        grid = true,
-                    )
-                }
-                if (!page.hasMore || page.items.isEmpty()) break
-                offset = page.nextOffset
-            } while (collected.size < 200)
-            collected
-        }.getOrElse {
-            Timber.tag(TAG).w(it, "albums failed")
-            listOf(messageItem(ERROR_ID, context.getString(R.string.android_auto_error)))
-        }.ifEmpty {
-            listOf(messageItem(EMPTY_ID, context.getString(R.string.android_auto_empty)))
-        }
-    }
-
-    private suspend fun likedTracks(parentId: String = LIB_SONGS): List<MediaItem> {
-        val account = currentAccount() ?: return listOf(loginRequiredItem())
-        return runCatching {
-            val likedId = libraryCollections.allPlaylists(account)
-                .firstOrNull { it.specialType == 5 && it.creator.userId.toString() == account.userId }
-                ?.id
-                ?: return listOf(messageItem(EMPTY_ID, context.getString(R.string.android_auto_empty)))
-            // Prefer playlist parent so expand reloads the liked playlist in order.
-            playlistTracks(likedId.toString(), parentId = PLAYLIST_PREFIX + likedId)
-                .also { childrenCache[parentId] = it }
-        }.getOrElse {
-            Timber.tag(TAG).w(it, "liked tracks failed")
-            listOf(messageItem(ERROR_ID, context.getString(R.string.android_auto_error)))
-        }
-    }
-
-    private suspend fun downloadTracks(parentId: String = LIB_DOWNLOADS): List<MediaItem> {
-        val songs = songRepository.getSongsBySource(SourceType.DOWNLOAD).first()
-        return songs.map { it.toMediaMetadata().toPlayableMediaItem(parentId = parentId) }
-            .ifEmpty { listOf(messageItem(EMPTY_ID, context.getString(R.string.android_auto_empty))) }
-    }
-
-    private suspend fun cloudTracks(parentId: String = LIB_CLOUD): List<MediaItem> {
-        if (!isLoggedIn()) return listOf(loginRequiredItem())
-        return runCatching {
-            val collected = ArrayList<MediaItem>()
-            var offset = 0
-            do {
-                val page = meloXRepository.cloudSongs(offset = offset)
-                collected += page.songs.map { it.toPlayableMediaItem(parentId = parentId) }
-                if (!page.hasMore || page.songs.isEmpty()) break
-                offset = page.nextOffset
-            } while (collected.size < 400)
-            collected
-        }.getOrElse {
-            Timber.tag(TAG).w(it, "cloud songs failed")
-            listOf(messageItem(ERROR_ID, context.getString(R.string.android_auto_error)))
-        }.ifEmpty {
-            listOf(messageItem(EMPTY_ID, context.getString(R.string.android_auto_empty)))
-        }
-    }
-
-    private suspend fun playlistTracks(
-        playlistId: String,
-        parentId: String = PLAYLIST_PREFIX + playlistId,
-    ): List<MediaItem> {
-        if (!isLoggedIn()) return listOf(loginRequiredItem())
-        return when (val detail = playlistRepository.getPlaylistDetail(playlistId)) {
-            is Resource.Success -> {
-                // Same complete-track fetch the phone playlist screen uses — no per-song URL prefetch.
-                val tracks = runCatching {
-                    playlistRepository.getCompletePlaylistTracks(detail.data)
-                }.getOrElse {
-                    detail.data.playlist.tracks.map { it.toMediaMetadata() }
-                }
-                tracks.map { it.toPlayableMediaItem(parentId = parentId) }
-                    .ifEmpty {
-                        listOf(messageItem(EMPTY_ID, context.getString(R.string.android_auto_empty)))
+    private suspend fun exploreChildren(): List<MediaItem> {
+        val providerId = activeBrowseProviderId() ?: return listOf(emptyItem())
+        return try {
+            val page = sourceRouter.getFeed(providerId, FeedKind.DISCOVER)
+            val items = ArrayList<MediaItem>()
+            items += feedPageToMediaItems(EXPLORE, page)
+            if (page.categories.isNotEmpty()) {
+                val catGroup = context.getString(R.string.app_tab_explore)
+                for (category in page.categories) {
+                    val extras = Bundle().apply {
+                        putString(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE, catGroup)
                     }
-            }
-            is Resource.Error -> listOf(
-                messageItem(
-                    ERROR_ID,
-                    detail.message.ifBlank { context.getString(R.string.android_auto_error) },
-                ),
-            )
-            Resource.Loading -> listOf(
-                messageItem(EMPTY_ID, context.getString(R.string.android_auto_empty)),
-            )
-        }
-    }
-
-    private suspend fun albumTracks(
-        albumId: String,
-        parentId: String = ALBUM_PREFIX + albumId,
-    ): List<MediaItem> {
-        if (!isLoggedIn()) return listOf(loginRequiredItem())
-        return when (val detail = playlistRepository.getAlbumDetail(albumId)) {
-            is Resource.Success -> detail.data.songs.map {
-                it.toMediaMetadata().toPlayableMediaItem(parentId = parentId)
-            }
-                .ifEmpty {
-                    listOf(messageItem(EMPTY_ID, context.getString(R.string.android_auto_empty)))
+                    items += browsableItem(
+                        mediaId = "$EXPLORE_CAT_PREFIX${encodeContentRef(providerId, category.id)}",
+                        title = category.title,
+                        mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS,
+                        extras = extras,
+                    )
                 }
-            is Resource.Error -> listOf(
-                messageItem(
-                    ERROR_ID,
-                    detail.message.ifBlank { context.getString(R.string.android_auto_error) },
-                ),
-            )
-            Resource.Loading -> listOf(
-                messageItem(EMPTY_ID, context.getString(R.string.android_auto_empty)),
-            )
+            }
+            items.ifEmpty { listOf(emptyItem()) }
+        } catch (error: SourceException) {
+            handleSourceError("exploreChildren", error)
+        } catch (error: Exception) {
+            Timber.tag(TAG).e(error, "exploreChildren failed")
+            listOf(errorItem())
         }
     }
 
-    private suspend fun resolveTrackById(mediaId: String): MediaItem? {
-        val bareId = songIdFromMediaId(mediaId)
-        val songId = bareId.toLongOrNull() ?: return null
-        historyRepository.getHistory()
-            .firstOrNull { it.song.id == bareId || it.song.id == songId.toString() }
-            ?.let { return it.song.toMediaMetadata().toPlayableMediaItem().forPlayback(bareId) }
-        return when (val detail = playerRepository.getSongDetail(bareId)) {
-            is Resource.Success -> detail.data.songs.firstOrNull()
-                ?.toMediaMetadata()
-                ?.toPlayableMediaItem()
-                ?.forPlayback(bareId)
-                ?.withNowPlayingArtwork()
+    private suspend fun exploreCategoryChildren(
+        parentId: String,
+        providerId: String,
+        categoryId: String,
+    ): List<MediaItem> {
+        return try {
+            sourceRouter.registry.awaitInitialized()
+            val page = sourceRouter.getFeed(providerId, FeedKind.DISCOVER, categoryId = categoryId)
+            feedPageToMediaItems(parentId, page).ifEmpty { listOf(emptyItem()) }
+        } catch (error: SourceException) {
+            handleSourceError("exploreCategoryChildren", error)
+        } catch (error: Exception) {
+            Timber.tag(TAG).e(error, "exploreCategoryChildren failed")
+            listOf(errorItem())
+        }
+    }
+
+    private fun feedPageToMediaItems(parentId: String, page: SourceFeedPage): List<MediaItem> {
+        val items = ArrayList<MediaItem>()
+        for (section in page.sections) {
+            items += feedSectionToMediaItems(parentId, section)
+        }
+        return items
+    }
+
+    private fun feedSectionToMediaItems(parentId: String, section: SourceFeedSection): List<MediaItem> {
+        val out = ArrayList<MediaItem>()
+        val groupTitle = section.title.takeIf { it.isNotBlank() }
+        for (card in section.cards) {
+            feedCardToMediaItem(card, groupTitle)?.let { out += it }
+        }
+        for (item in section.items) {
+            sourceItemToMediaItem(parentId, item, groupTitle, section.layout)?.let { out += it }
+        }
+        return out
+    }
+
+    private fun feedCardToMediaItem(card: SourceFeedCard, groupTitle: String?): MediaItem? {
+        val target = card.target as? SourceFeedTarget.Content ?: return null
+        val extras = Bundle().apply {
+            if (!groupTitle.isNullOrBlank()) {
+                putString(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE, groupTitle)
+            }
+        }
+        return when (val ref = target.ref) {
+            is PlaylistRef -> browsableItem(
+                mediaId = "$PLAYLIST_PREFIX${encodeContentRef(ref.providerId, ref.playlistId)}",
+                title = card.title,
+                subtitle = card.subtitle.takeIf { it.isNotBlank() },
+                artworkUri = browseArtworkUri(card.artworkUrl),
+                mediaType = MediaMetadata.MEDIA_TYPE_PLAYLIST,
+                extras = extras,
+            )
+            is AlbumRef -> browsableItem(
+                mediaId = "$ALBUM_PREFIX${encodeContentRef(ref.providerId, ref.albumId)}",
+                title = card.title,
+                subtitle = card.subtitle.takeIf { it.isNotBlank() },
+                artworkUri = browseArtworkUri(card.artworkUrl),
+                mediaType = MediaMetadata.MEDIA_TYPE_ALBUM,
+                extras = extras,
+            )
+            is ArtistRef -> browsableItem(
+                mediaId = "$ARTIST_PREFIX${encodeContentRef(ref.providerId, ref.artistId)}",
+                title = card.title,
+                subtitle = card.subtitle.takeIf { it.isNotBlank() },
+                artworkUri = browseArtworkUri(card.artworkUrl),
+                mediaType = MediaMetadata.MEDIA_TYPE_ARTIST,
+                extras = extras,
+            )
             else -> null
         }
     }
 
-    private suspend fun currentAccount() = libraryCollections.accounts.first()
-
-    private fun isLoggedIn(): Boolean {
-        val prefs = context.dataStore
-        val userId = prefs[UserIdKey].orEmpty()
-        val cookie = prefs[CookieKey].orEmpty()
-        return userId.toLongOrNull()?.let { it > 0 } == true && cookie.isNotBlank()
+    private fun sourceItemToMediaItem(
+        parentId: String,
+        item: SourceItem,
+        groupTitle: String?,
+        layout: SourceFeedLayout? = null,
+    ): MediaItem? = when (item) {
+        is SourceItem.TrackItem -> trackBrowseItem(parentId, item.track, groupTitle)
+        is SourceItem.PlaylistItem -> playlistBrowseItem(item.playlist, groupTitle)
+        is SourceItem.AlbumItem -> albumBrowseItem(item.album, groupTitle)
+        is SourceItem.ArtistItem -> artistBrowseItem(item.artist, groupTitle)
     }
 
-    private fun loginRequiredItem(): MediaItem =
-        messageItem(LOGIN_ID, context.getString(R.string.android_auto_login_required))
+    private suspend fun libraryFlatChildren(): List<MediaItem> {
+        val out = ArrayList<MediaItem>()
+        val providerId = activeBrowseProviderId()
+        val shortcutsGroup = context.getString(R.string.app_tab_library)
 
-    private fun tabItem(
-        id: String,
-        @StringRes titleRes: Int,
-        @DrawableRes iconRes: Int,
-        gridChildren: Boolean = false,
-    ): MediaItem =
-        browsableItem(
-            mediaId = id,
-            title = context.getString(titleRes),
-            artworkUri = resourceUri(iconRes),
-            // grid=true → EXTRAS_KEY_CONTENT_STYLE_BROWSABLE=GRID for this parent's children.
-            grid = gridChildren,
+        if (providerId != null) {
+            out += browsableItem(
+                mediaId = "$LIB_SONGS_PREFIX$providerId",
+                title = context.getString(R.string.app_tab_library_songs),
+                mediaType = MediaMetadata.MEDIA_TYPE_PLAYLIST,
+                extras = Bundle().apply {
+                    putString(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE, shortcutsGroup)
+                },
+            )
+        }
+        out += browsableItem(
+            mediaId = LIB_DOWNLOADS,
+            title = context.getString(R.string.app_tab_library_downloads),
+            mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED,
+            extras = Bundle().apply {
+                putString(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE, shortcutsGroup)
+            },
         )
 
-    private fun sectionItem(
-        id: String,
-        @StringRes titleRes: Int,
-        gridChildren: Boolean,
-    ): MediaItem = browsableItem(
-        mediaId = id,
-        title = context.getString(titleRes),
-        grid = gridChildren,
-    )
+        if (providerId == null) return out
+
+        val provider = sourceRouter.registry.provider(providerId)
+        val hasLibrary = provider != null && SourceCapability.LIBRARY in provider.capabilities
+        if (!hasLibrary) return out
+
+        val createdGroup = context.getString(R.string.library_created_playlists)
+        val savedGroup = context.getString(R.string.library_collected_playlists)
+        val albumGroup = context.getString(R.string.library_collected_albums)
+
+        var authError = false
+
+        runCatching {
+            sourceRouter.library(providerId, LibraryCollection.CREATED_PLAYLISTS, PageRequest(limit = 50))
+        }.onSuccess { page ->
+            for (item in page.items) {
+                sourceItemToMediaItem(LIBRARY, item, createdGroup)?.let { out += it }
+            }
+        }.onFailure { error ->
+            if (isAuthError(error)) authError = true
+            else Timber.tag(TAG).w(error, "library CREATED_PLAYLISTS failed")
+        }
+
+        if (!authError) {
+            runCatching {
+                sourceRouter.library(providerId, LibraryCollection.SAVED_PLAYLISTS, PageRequest(limit = 50))
+            }.onSuccess { page ->
+                for (item in page.items) {
+                    sourceItemToMediaItem(LIBRARY, item, savedGroup)?.let { out += it }
+                }
+            }.onFailure { error ->
+                if (isAuthError(error)) authError = true
+                else Timber.tag(TAG).w(error, "library SAVED_PLAYLISTS failed")
+            }
+        }
+
+        if (!authError) {
+            runCatching {
+                sourceRouter.library(providerId, LibraryCollection.SAVED_ALBUMS, PageRequest(limit = 50))
+            }.onSuccess { page ->
+                for (item in page.items) {
+                    sourceItemToMediaItem(LIBRARY, item, albumGroup)?.let { out += it }
+                }
+            }.onFailure { error ->
+                if (isAuthError(error)) authError = true
+                else Timber.tag(TAG).w(error, "library SAVED_ALBUMS failed")
+            }
+        }
+
+        if (authError && out.size <= 2) {
+            out.add(0, loginItem())
+        }
+        return out
+    }
+
+    private suspend fun likedTracks(parentId: String, providerId: String?): List<MediaItem> {
+        val pid = providerId ?: activeBrowseProviderId() ?: return listOf(emptyItem())
+        return try {
+            sourceRouter.registry.awaitInitialized()
+            val page = sourceRouter.library(pid, LibraryCollection.LIKED_TRACKS, PageRequest(limit = 100))
+            val tracks = page.items.filterIsInstance<SourceItem.TrackItem>().map { it.track }
+            if (tracks.isEmpty()) listOf(emptyItem())
+            else tracks.map { trackBrowseItem(parentId, it) }
+        } catch (error: SourceException) {
+            handleSourceError("likedTracks", error)
+        } catch (error: Exception) {
+            Timber.tag(TAG).e(error, "likedTracks failed")
+            listOf(errorItem())
+        }
+    }
+
+    private suspend fun playlistTracks(parentId: String, ref: PlaylistRef): List<MediaItem> {
+        return try {
+            sourceRouter.registry.awaitInitialized()
+            val page = sourceRouter.playlistTracks(ref, PageRequest(limit = 100))
+            if (page.items.isEmpty()) listOf(emptyItem())
+            else page.items.map { trackBrowseItem(parentId, it) }
+        } catch (error: SourceException) {
+            handleSourceError("playlistTracks", error)
+        } catch (error: Exception) {
+            Timber.tag(TAG).e(error, "playlistTracks failed for %s", ref)
+            listOf(errorItem())
+        }
+    }
+
+    private suspend fun albumTracks(parentId: String, ref: AlbumRef): List<MediaItem> {
+        return try {
+            sourceRouter.registry.awaitInitialized()
+            val page = sourceRouter.albumTracks(ref, PageRequest(limit = 100))
+            if (page.items.isEmpty()) listOf(emptyItem())
+            else page.items.map { trackBrowseItem(parentId, it) }
+        } catch (error: SourceException) {
+            handleSourceError("albumTracks", error)
+        } catch (error: Exception) {
+            Timber.tag(TAG).e(error, "albumTracks failed for %s", ref)
+            listOf(errorItem())
+        }
+    }
+
+    private suspend fun artistTracks(parentId: String, ref: ArtistRef): List<MediaItem> {
+        return try {
+            sourceRouter.registry.awaitInitialized()
+            val page = sourceRouter.artistTracks(ref, PageRequest(limit = 100))
+            if (page.items.isEmpty()) listOf(emptyItem())
+            else page.items.map { trackBrowseItem(parentId, it) }
+        } catch (error: SourceException) {
+            handleSourceError("artistTracks", error)
+        } catch (error: Exception) {
+            Timber.tag(TAG).e(error, "artistTracks failed for %s", ref)
+            listOf(errorItem())
+        }
+    }
+
+    private suspend fun downloadTracks(parentId: String): List<MediaItem> {
+        return try {
+            val local = songRepository.getLocalSongs().first()
+            val downloaded = songRepository.getSongsBySource(SourceType.DOWNLOAD).first()
+            val seen = HashSet<String>()
+            val combined = ArrayList<MeiMediaMetadata>()
+            for (song in downloaded + local) {
+                val meta = song.toMediaMetadata()
+                val mediaId = TrackRefCodec.mediaId(meta.trackRef)
+                if (seen.add(mediaId)) combined += meta
+            }
+            if (combined.isEmpty()) listOf(emptyItem())
+            else combined.map { metadataBrowseItem(parentId, it) }
+        } catch (error: Exception) {
+            Timber.tag(TAG).e(error, "downloadTracks failed")
+            listOf(errorItem())
+        }
+    }
+
+    private suspend fun recentTracks(parentId: String): List<MediaItem> {
+        return try {
+            val recent = historyRepository.getRecentSongs(limit = 50)
+            if (recent.isEmpty()) listOf(emptyItem())
+            else recent.map { metadataBrowseItem(parentId, it.song.toMediaMetadata()) }
+        } catch (error: Exception) {
+            Timber.tag(TAG).e(error, "recentTracks failed")
+            listOf(errorItem())
+        }
+    }
+
+    private fun playlistBrowseItem(playlist: SourcePlaylist, groupTitle: String?): MediaItem {
+        val subtitle = playlist.subtitle?.takeIf { it.isNotBlank() }
+            ?: playlist.trackCount.takeIf { it > 0 }?.let {
+                context.getString(R.string.android_auto_track_count, it)
+            }
+            ?: playlist.creatorName.takeIf { it.isNotBlank() }
+        val extras = Bundle().apply {
+            if (!groupTitle.isNullOrBlank()) {
+                putString(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE, groupTitle)
+            }
+        }
+        return browsableItem(
+            mediaId = "$PLAYLIST_PREFIX${encodeContentRef(playlist.ref.providerId, playlist.ref.playlistId)}",
+            title = playlist.title,
+            subtitle = subtitle,
+            artworkUri = browseArtworkUri(playlist.artworkUrl),
+            mediaType = MediaMetadata.MEDIA_TYPE_PLAYLIST,
+            extras = extras,
+        )
+    }
+
+    private fun albumBrowseItem(album: SourceAlbumInfo, groupTitle: String?): MediaItem {
+        val subtitle = album.artists.joinToString(" / ") { it.name }.takeIf { it.isNotBlank() }
+            ?: album.trackCount.takeIf { it > 0 }?.let {
+                context.getString(R.string.android_auto_track_count, it)
+            }
+        val extras = Bundle().apply {
+            if (!groupTitle.isNullOrBlank()) {
+                putString(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE, groupTitle)
+            }
+        }
+        return browsableItem(
+            mediaId = "$ALBUM_PREFIX${encodeContentRef(album.ref.providerId, album.ref.albumId)}",
+            title = album.title,
+            subtitle = subtitle,
+            artworkUri = browseArtworkUri(album.artworkUrl),
+            mediaType = MediaMetadata.MEDIA_TYPE_ALBUM,
+            extras = extras,
+        )
+    }
+
+    private fun artistBrowseItem(artist: SourceArtistInfo, groupTitle: String?): MediaItem {
+        val extras = Bundle().apply {
+            if (!groupTitle.isNullOrBlank()) {
+                putString(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE, groupTitle)
+            }
+        }
+        return browsableItem(
+            mediaId = "$ARTIST_PREFIX${encodeContentRef(artist.ref.providerId, artist.ref.artistId)}",
+            title = artist.name,
+            artworkUri = browseArtworkUri(artist.artworkUrl),
+            mediaType = MediaMetadata.MEDIA_TYPE_ARTIST,
+            extras = extras,
+        )
+    }
+
+    private fun trackBrowseItem(
+        parentId: String,
+        track: Track,
+        groupTitle: String? = null,
+    ): MediaItem = metadataBrowseItem(parentId, track.toMediaMetadata(), groupTitle)
+
+    private fun metadataBrowseItem(
+        parentId: String,
+        meta: MeiMediaMetadata,
+        groupTitle: String? = null,
+    ): MediaItem {
+        val songId = TrackRefCodec.mediaId(meta.trackRef)
+        trackCache[songId] = meta
+        val artistText = meta.artists.joinToString(" / ") { it.name }
+        val extras = Bundle().apply {
+            if (!groupTitle.isNullOrBlank()) {
+                putString(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE, groupTitle)
+            }
+        }
+        return MediaItem.Builder()
+            .setMediaId(encodeTrackMediaId(parentId, songId))
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(meta.title)
+                    .setArtist(artistText)
+                    .setSubtitle(artistText)
+                    .setAlbumTitle(meta.album.title)
+                    .setIsBrowsable(false)
+                    .setIsPlayable(true)
+                    .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+                    .setArtworkUri(browseArtworkUri(meta.coverUrl))
+                    .setExtras(extras)
+                    .build(),
+            )
+            .build()
+    }
+
+    private suspend fun resolveItem(mediaId: String): MediaItem? {
+        if (mediaId == ROOT) {
+            return browsableItem(ROOT, context.getString(R.string.app_name))
+        }
+        val songId = songIdFromMediaId(mediaId)
+        trackCache[songId]?.let { return it.toMediaItem() }
+        val local = songRepository.getSong(songId).first()
+        if (local != null) return local.toMediaMetadata().toMediaItem()
+        val ref = TrackRefCodec.decode(songId) ?: return null
+        return runCatching {
+            sourceRouter.registry.awaitInitialized()
+            sourceRouter.getTrack(ref)?.toMediaMetadata()?.also { trackCache[songId] = it }?.toMediaItem()
+        }.getOrNull()
+    }
+
+    private suspend fun resolvePlayable(item: MediaItem): MediaItem {
+        if (item.localConfiguration?.tag is MeiMediaMetadata) return item
+        val songId = songIdFromMediaId(item.mediaId)
+        trackCache[songId]?.let { return it.toMediaItem() }
+        val local = songRepository.getSong(songId).first()
+        if (local != null) {
+            val meta = local.toMediaMetadata()
+            trackCache[songId] = meta
+            return meta.toMediaItem()
+        }
+        val ref = TrackRefCodec.decode(songId)
+        if (ref != null) {
+            val remote = runCatching {
+                sourceRouter.registry.awaitInitialized()
+                sourceRouter.getTrack(ref)
+            }.getOrNull()
+            if (remote != null) {
+                val meta = remote.toMediaMetadata()
+                trackCache[songId] = meta
+                return meta.toMediaItem()
+            }
+        }
+        return item.buildUpon()
+            .setMediaId(songId)
+            .setUri(songId)
+            .setCustomCacheKey(songId)
+            .build()
+    }
 
     private fun browsableItem(
         mediaId: String,
         title: String,
         subtitle: String? = null,
         artworkUri: Uri? = null,
-        grid: Boolean = false,
-        groupTitle: String? = null,
-        extras: Bundle = Bundle(),
-    ): MediaItem {
-        val styleExtras = Bundle(extras).apply {
-            putInt(
-                MediaConstants.EXTRAS_KEY_CONTENT_STYLE_BROWSABLE,
-                if (grid) MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_GRID_ITEM
-                else MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM,
-            )
-            putInt(
-                MediaConstants.EXTRAS_KEY_CONTENT_STYLE_PLAYABLE,
-                MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM,
-            )
-            if (!groupTitle.isNullOrBlank()) {
-                putString(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE, groupTitle)
-            }
+        mediaType: Int = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED,
+        extras: Bundle? = null,
+    ): MediaItem = MediaItem.Builder()
+        .setMediaId(mediaId)
+        .setMediaMetadata(
+            MediaMetadata.Builder()
+                .setTitle(title)
+                .setSubtitle(subtitle)
+                .setIsBrowsable(true)
+                .setIsPlayable(false)
+                .setMediaType(mediaType)
+                .setArtworkUri(artworkUri)
+                .apply { if (extras != null) setExtras(extras) }
+                .build(),
+        )
+        .build()
+
+    private fun loginItem(): MediaItem = infoItem(LOGIN_ID, R.string.android_auto_login_required)
+    private fun emptyItem(): MediaItem = infoItem(EMPTY_ID, R.string.android_auto_empty)
+    private fun errorItem(): MediaItem = infoItem(ERROR_ID, R.string.android_auto_error)
+
+    private fun infoItem(mediaId: String, @StringRes titleRes: Int): MediaItem = MediaItem.Builder()
+        .setMediaId(mediaId)
+        .setMediaMetadata(
+            MediaMetadata.Builder()
+                .setTitle(context.getString(titleRes))
+                .setIsBrowsable(false)
+                .setIsPlayable(false)
+                .build(),
+        )
+        .build()
+
+    private fun browseArtworkUri(rawUrl: String?): Uri? {
+        val url = rawUrl?.takeIf { it.isNotBlank() } ?: return null
+        if (url.startsWith("/") || url.startsWith("content://") || url.startsWith("file://")) {
+            return url.toUri()
         }
-        return MediaItem.Builder()
-            .setMediaId(mediaId)
-            .setMediaMetadata(
-                MediaMetadata.Builder()
-                    .setTitle(title)
-                    .setSubtitle(subtitle)
-                    .setIsBrowsable(true)
-                    .setIsPlayable(false)
-                    .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
-                    .setArtworkUri(artworkUri)
-                    .setExtras(styleExtras)
-                    .build(),
-            )
-            .build()
-    }
-
-    private fun messageItem(mediaId: String, title: String): MediaItem =
-        MediaItem.Builder()
-            .setMediaId(mediaId)
-            .setMediaMetadata(
-                MediaMetadata.Builder()
-                    .setTitle(title)
-                    .setIsBrowsable(false)
-                    .setIsPlayable(false)
-                    .build(),
-            )
-            .build()
-
-    private fun playableFromParts(
-        id: String,
-        title: String,
-        artists: List<String>,
-        coverUrl: String?,
-        durationMs: Long = 0L,
-        albumTitle: String = "",
-        albumId: Long = 0L,
-        artistIds: List<Long> = emptyList(),
-        groupTitle: String? = null,
-        parentId: String? = HOME,
-    ): MediaItem {
-        val metadata = com.ljyh.mei.data.model.MediaMetadata(
-            id = id.toLongOrNull() ?: id.hashCode().toLong(),
-            title = title,
-            coverUrl = coverUrl.orEmpty(),
-            artists = artists.mapIndexed { index, name ->
-                com.ljyh.mei.data.model.MediaMetadata.Artist(
-                    id = artistIds.getOrNull(index) ?: name.hashCode().toLong().let { if (it < 0) -it else it },
-                    name = name,
-                )
-            },
-            duration = durationMs,
-            album = com.ljyh.mei.data.model.MediaMetadata.Album(id = albumId, title = albumTitle),
-        )
-        return metadata.toPlayableMediaItem(groupTitle = groupTitle, parentId = parentId)
-    }
-
-    private fun com.ljyh.mei.data.model.MediaMetadata.toPlayableMediaItem(
-        groupTitle: String? = null,
-        parentId: String? = null,
-    ): MediaItem {
-        val art = browseArtwork(coverUrl) ?: resourceUri(R.drawable.ic_aa_artwork_placeholder)
-        val extras = Bundle().apply {
-            putInt(
-                MediaConstants.EXTRAS_KEY_CONTENT_STYLE_PLAYABLE,
-                MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM,
-            )
-            if (!groupTitle.isNullOrBlank()) {
-                putString(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE, groupTitle)
-            }
-        }
-        val artistLine = artists.joinToString(" / ") { it.name }
-        val songId = id.toString()
-        // Browse mediaId encodes parent so onSetMediaItems can rebuild the full queue.
-        // Uri / cache key stay the bare song id for MediaUriProvider if AA plays without expand.
-        val browseId = if (!parentId.isNullOrBlank()) encodeTrackMediaId(parentId, songId) else songId
-        return MediaItem.Builder()
-            .setMediaId(browseId)
-            .setUri(songId)
-            .setCustomCacheKey(songId)
-            .setTag(this)
-            .setMediaMetadata(
-                MediaMetadata.Builder()
-                    .setTitle(title)
-                    .setSubtitle(artistLine)
-                    .setArtist(artistLine)
-                    // Spec: title = song name only, subtitle = artists; no album/duration/VIP in the row.
-                    // Album/duration still set for MediaSession now-playing metadata.
-                    .setAlbumTitle(album.title)
-                    .setIsBrowsable(false)
-                    .setIsPlayable(true)
-                    .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
-                    .setArtworkUri(art)
-                    .setExtras(extras)
-                    .apply { if (duration > 0) setDurationMs(duration) }
-                    .build(),
-            )
-            .build()
-    }
-
-    private fun AccountSong.toPlayableMediaItem(parentId: String? = null): MediaItem {
-        val metadata = com.ljyh.mei.data.model.MediaMetadata(
-            id = id,
-            title = name,
-            coverUrl = coverUrl.orEmpty(),
-            artists = artists.mapIndexed { index, artistName ->
-                com.ljyh.mei.data.model.MediaMetadata.Artist(
-                    id = artistIds.getOrNull(index) ?: 0L,
-                    name = artistName,
-                )
-            },
-            duration = durationMs,
-            album = com.ljyh.mei.data.model.MediaMetadata.Album(id = albumId, title = album),
-        )
-        return metadata.toPlayableMediaItem(parentId = parentId)
-    }
-
-    private fun CloudSong.toPlayableMediaItem(parentId: String? = null): MediaItem {
-        val metadata = com.ljyh.mei.data.model.MediaMetadata(
-            id = id,
-            title = name,
-            coverUrl = coverUrl.orEmpty(),
-            artists = artist.splitArtistNames().map { name ->
-                com.ljyh.mei.data.model.MediaMetadata.Artist(id = 0L, name = name)
-            },
-            duration = durationMs,
-            album = com.ljyh.mei.data.model.MediaMetadata.Album(id = 0L, title = album),
-        )
-        return metadata.toPlayableMediaItem(parentId = parentId)
-    }
-
-    private fun browseArtwork(url: String?): Uri? {
-        val trimmed = url?.takeIf { it.isNotBlank() } ?: return null
-        if (trimmed.startsWith("/")) return trimmed.toUri()
-        val sized = trimmed.aaBrowseCoverUrl()
-        val uri = ArtworkContentProvider.browseUri(context, sized)
+        val resized = url.aaBrowseCoverUrl()
+        val uri = ArtworkContentProvider.browseUri(context, resized)
         ArtworkContentProvider.grantReadForCar(context, uri, lastBrowserPackage)
         return uri
     }
 
-    private fun MediaItem.withNowPlayingArtwork(): MediaItem {
-        val meta = localConfiguration?.tag as? com.ljyh.mei.data.model.MediaMetadata ?: return this
-        val cover = meta.coverUrl.takeIf { it.isNotBlank() && !it.startsWith("/") } ?: return this
-        val uri = ArtworkContentProvider.nowPlayingUri(context, cover.aaNowPlayingCoverUrl())
-        ArtworkContentProvider.grantReadForCar(context, uri, lastBrowserPackage)
-        return buildUpon()
-            .setMediaMetadata(
-                mediaMetadata.buildUpon()
-                    .setArtworkUri(uri)
-                    .build(),
-            )
-            .build()
+    private fun resourceUri(@DrawableRes resId: Int): Uri = Uri.Builder()
+        .scheme(ContentResolver.SCHEME_ANDROID_RESOURCE)
+        .authority(context.resources.getResourcePackageName(resId))
+        .appendPath(context.resources.getResourceTypeName(resId))
+        .appendPath(context.resources.getResourceEntryName(resId))
+        .build()
+
+    private fun isAuthError(error: Throwable): Boolean =
+        error is SourceException &&
+            (error.code == SourceErrorCode.AUTH_REQUIRED || error.code == SourceErrorCode.AUTH_EXPIRED)
+
+    private fun handleSourceError(where: String, error: SourceException): List<MediaItem> {
+        Timber.tag(TAG).w(error, "%s source error: %s", where, error.code)
+        return when (error.code) {
+            SourceErrorCode.AUTH_REQUIRED, SourceErrorCode.AUTH_EXPIRED -> listOf(loginItem())
+            SourceErrorCode.UNSUPPORTED -> listOf(emptyItem())
+            else -> listOf(errorItem())
+        }
     }
 
-    private fun resourceUri(@DrawableRes resId: Int): Uri =
-        Uri.parse("android.resource://${context.packageName}/$resId")
-
     private fun paginate(items: List<MediaItem>, page: Int, pageSize: Int): ImmutableList<MediaItem> {
-        if (pageSize <= 0) return ImmutableList.copyOf(items)
-        val from = (page.coerceAtLeast(0) * pageSize).coerceAtMost(items.size)
+        if (items.isEmpty() || page < 0 || pageSize <= 0) return ImmutableList.of()
+        val from = (page.toLong() * pageSize.toLong()).coerceAtMost(items.size.toLong()).toInt()
+        if (from >= items.size) return ImmutableList.of()
         val to = (from + pageSize).coerceAtMost(items.size)
         return ImmutableList.copyOf(items.subList(from, to))
     }
 
     companion object {
         private const val TAG = "AndroidAutoLibrary"
-        /** Encodes parent container into a playable child's mediaId: `aa_playlist:1/track:2`. */
+        private const val EXTRAS_KEY_CONTENT_STYLE_SUPPORTED = "android.media.browse.CONTENT_STYLE_SUPPORTED"
+
         const val TRACK_SEP = "/track:"
 
         fun encodeTrackMediaId(parentId: String, songId: String): String = "$parentId$TRACK_SEP$songId"
@@ -1149,37 +945,34 @@ class AndroidAutoLibrary(
 
         fun songIdFromMediaId(mediaId: String): String = parseTrackMediaId(mediaId).second
 
+        private fun encodeContentRef(providerId: String, contentId: String): String =
+            "${Uri.encode(providerId)}|${Uri.encode(contentId)}"
+
+        private fun parseContentRef(encoded: String): Pair<String, String>? {
+            val sep = encoded.indexOf('|')
+            if (sep <= 0 || sep >= encoded.lastIndex) return null
+            val providerId = Uri.decode(encoded.substring(0, sep))
+            val contentId = Uri.decode(encoded.substring(sep + 1))
+            if (providerId.isBlank() || contentId.isBlank()) return null
+            return providerId to contentId
+        }
+
         const val ROOT = "aa_root"
         const val HOME = "aa_home"
         const val EXPLORE = "aa_explore"
         const val LIBRARY = "aa_library"
         const val HISTORY = "aa_history"
-        const val LIB_PLAYLISTS = "aa_lib_playlists"
-        const val LIB_ALBUMS = "aa_lib_albums"
         const val LIB_SONGS = "aa_lib_songs"
+        const val LIB_SONGS_PREFIX = "aa_lib_songs:"
         const val LIB_DOWNLOADS = "aa_lib_downloads"
-        const val LIB_CLOUD = "aa_lib_cloud"
-        const val HOME_DAILY = "aa_home_daily"
         const val EXPLORE_CAT_PREFIX = "aa_explore_cat:"
         const val PLAYLIST_PREFIX = "aa_playlist:"
         const val ALBUM_PREFIX = "aa_album:"
+        const val ARTIST_PREFIX = "aa_artist:"
         private const val LOGIN_ID = "aa_login_required"
         private const val EMPTY_ID = "aa_empty"
         private const val ERROR_ID = "aa_error"
 
-        /** Curated 发现 groups shown directly under the Explore tab (GRID + group titles). */
-        private val EXPLORE_FLAT_GROUPS =
-            listOf(
-                "全部", "华语", "欧美", "日语", "韩语",
-                "流行", "摇滚", "电子", "说唱", "轻音乐",
-                "ACG", "古风", "影视原声", "榜单",
-            )
-
-        /**
-         * Packages allowed for *sensitive* custom commands (notification left/right etc.).
-         * Browse / library / play-from-browse is open to every controller — car OEM hosts
-         * often use a different package/uid (or legacy MediaBrowserCompat) than Gearhead.
-         */
         val ALLOWED_PACKAGES = setOf(
             "com.google.android.projection.gearhead",
             "com.google.android.gms",
@@ -1188,37 +981,9 @@ class AndroidAutoLibrary(
             "com.google.android.googlequicksearchbox",
         )
 
-        /** Allow-list for sensitive custom commands only — not for browse. */
         fun allowsSensitiveCommands(controller: MediaSession.ControllerInfo, appPackage: String): Boolean {
             if (controller.isTrusted || controller.packageName == appPackage) return true
             return controller.packageName in ALLOWED_PACKAGES
         }
-
-        @Deprecated("Browse is open; use allowsSensitiveCommands for custom cmds", ReplaceWith("allowsSensitiveCommands(controller, appPackage)"))
-        fun allowsBrowse(controller: MediaSession.ControllerInfo, appPackage: String): Boolean =
-            allowsSensitiveCommands(controller, appPackage)
-    }
-
-    private fun recordDiag(
-        controller: MediaSession.ControllerInfo,
-        method: String,
-        parentId: String?,
-        result: String,
-    ) {
-        AaBrowseDiagnostics.record(
-            packageName = controller.packageName,
-            uid = controller.uid,
-            isTrusted = controller.isTrusted,
-            controllerVersion = controller.controllerVersion,
-            method = method,
-            parentId = parentId,
-            result = result,
-        )
     }
 }
-
-private fun String.splitArtistNames(): List<String> =
-    split('/', '、', ',', '，')
-        .map { it.trim() }
-        .filter { it.isNotEmpty() }
-        .ifEmpty { listOf(this.trim()).filter { it.isNotEmpty() } }

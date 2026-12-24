@@ -12,12 +12,32 @@ import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.StuckPlayerException
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.cache.ContentMetadataMutations
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.ljyh.mei.constants.MusicQuality
 import com.ljyh.mei.constants.MusicQualityKey
 import com.ljyh.mei.data.model.metadata
+import com.ljyh.mei.data.model.toMediaItem
+import com.ljyh.mei.data.model.toMediaMetadata
+import com.ljyh.mei.source.api.ProviderIds
+import com.ljyh.mei.source.api.ProviderInstanceId
+import com.ljyh.mei.source.api.ResolutionAttempt
+import com.ljyh.mei.source.api.SourceErrorCode
+import com.ljyh.mei.source.api.SourceException
+import com.ljyh.mei.source.api.SourceRuntimeUnavailableException
+import com.ljyh.mei.source.api.Track
+import com.ljyh.mei.source.api.TrackRef
+import com.ljyh.mei.source.api.TrackRefCodec
+import com.ljyh.mei.source.core.PlaybackResolutionException
+import com.ljyh.mei.source.script.QuickJsSandbox
+import com.ljyh.mei.source.script.ScriptAudioDataSource
+import com.ljyh.mei.source.script.ScriptMusicProvider
+import com.ljyh.mei.source.script.ScriptRuntime
+import com.ljyh.mei.source.script.ScriptSandboxPool
+import com.ljyh.mei.source.shared.SharedOnlineRepository
 import com.ljyh.mei.utils.dataStore
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -26,6 +46,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -39,6 +61,183 @@ import org.junit.runner.RunWith
 @OptIn(UnstableApi::class)
 @RunWith(AndroidJUnit4::class)
 class MusicServiceQualityRecoveryTest {
+    @Test
+    fun playingMusicKeepsBrowseReadsResponsiveWithoutEnumeratingAlternativeQualities() = runBlocking {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        assumeTrue(InstrumentationRegistry.getArguments().getString("issue108Live") == "true")
+        val context = instrumentation.targetContext
+        androidx.test.core.app.ActivityScenario.launch(com.ljyh.mei.MainActivity::class.java).use {
+            val connected = CountDownLatch(1)
+            val reference = AtomicReference<MusicService?>()
+            val connection = object : ServiceConnection {
+                override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+                    reference.set((binder as? MusicService.MusicBinder)?.service)
+                    connected.countDown()
+                }
+                override fun onServiceDisconnected(name: ComponentName?) = Unit
+            }
+            assertTrue(context.bindService(Intent(context, MusicService::class.java), connection, Context.BIND_AUTO_CREATE))
+            var saved: QueueSnapshot? = null
+            var originalConfiguration: Map<String, String>? = null
+            var originalRevision: String? = null
+            var provider: com.ljyh.mei.source.script.ScriptMusicProvider? = null
+            val qualityLoadingStarted = AtomicBoolean(false)
+            var qualityObserver: kotlinx.coroutines.Job? = null
+            var qualityRequest: kotlinx.coroutines.Job? = null
+            try {
+                assertTrue("The playback service must bind", connected.await(10, TimeUnit.SECONDS))
+                val service = checkNotNull(reference.get())
+                val router = dagger.hilt.android.EntryPointAccessors.fromApplication(context,
+                    DownloadSourceEntryPoint::class.java).sourceRouter()
+                kotlinx.coroutines.withTimeout(20_000) { router.registry.awaitInitialized() }
+                val source = router.registry.requireProvider(com.ljyh.mei.source.api.ProviderIds.NETEASE)
+                    as com.ljyh.mei.source.script.ScriptMusicProvider
+                provider = source
+                kotlinx.coroutines.withTimeout(30_000) { router.account(source.id) }
+                originalConfiguration = source.platformConfiguration().toMap()
+                originalRevision = source.accountRevision.value
+                instrumentation.runOnMainSync {
+                    assertFalse("Run the live check with the saved queue paused", service.player.playWhenReady)
+                    assertTrue("An existing music queue is required", service.player.mediaItemCount > 0)
+                    saved = QueueSnapshot.capture(service.player)
+                }
+                qualityObserver = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                    service.isLoadingMusicQualities.collect { if (it) qualityLoadingStarted.set(true) }
+                }
+                instrumentation.runOnMainSync {
+                    val before = checkNotNull(saved)
+                    service.refreshPlaybackSource(before.index, before.positionMs, resumePlayback = true)
+                }
+                suspend fun awaitPlaying() = kotlinx.coroutines.withTimeout(20_000) {
+                    while (true) {
+                        var playing = false
+                        instrumentation.runOnMainSync { playing = service.player.isPlaying }
+                        if (playing) break
+                        kotlinx.coroutines.delay(50)
+                    }
+                }
+                awaitPlaying()
+                repeat(2) { round ->
+                    suspend fun timed(name: String, read: suspend () -> Unit) {
+                        val start = android.os.SystemClock.elapsedRealtime()
+                        kotlinx.coroutines.withTimeout(20_000) { read() }
+                        instrumentation.sendStatus(0, android.os.Bundle().apply {
+                            putString("stream", "Playing browse round=$round page=$name elapsedMs=${android.os.SystemClock.elapsedRealtime() - start}\n")
+                        })
+                        awaitPlaying()
+                    }
+                    timed("home") {
+                        val page = router.getFeed(source.id, com.ljyh.mei.source.api.FeedKind.HOME,
+                            page = com.ljyh.mei.source.api.PageRequest(limit = 30, refresh = true))
+                        assertTrue("Home must contain sections", page.sections.isNotEmpty())
+                    }
+                    timed("discover") {
+                        val page = router.getFeed(source.id, com.ljyh.mei.source.api.FeedKind.DISCOVER,
+                            page = com.ljyh.mei.source.api.PageRequest(limit = 30, refresh = true))
+                        assertTrue("Discovery must contain sections", page.sections.isNotEmpty())
+                    }
+                    timed("library") {
+                        router.library(source.id, com.ljyh.mei.source.api.LibraryCollection.CREATED_PLAYLISTS,
+                            com.ljyh.mei.source.api.PageRequest(limit = 30, refresh = true))
+                    }
+                }
+                assertFalse("Playing and browsing must not enumerate every alternative quality", qualityLoadingStarted.get())
+                instrumentation.runOnMainSync {
+                    service.refreshAvailableMusicQualities()
+                    qualityRequest = MusicService::class.java.getDeclaredField("availableQualitiesJob")
+                        .apply { isAccessible = true }.get(service) as? kotlinx.coroutines.Job
+                }
+                kotlinx.coroutines.withTimeout(30_000) { service.isLoadingMusicQualities.first { !it } }
+                assertTrue("Opening the quality menu must still enumerate qualities", qualityLoadingStarted.get())
+                assertTrue("The quality menu must retain playable choices", service.availableMusicQualities.value.isNotEmpty())
+                assertNotNull("Actual playback quality must remain available", service.currentMusicQuality.value)
+            } finally {
+                qualityObserver?.cancel()
+                qualityRequest?.cancelAndJoin()
+                try {
+                    reference.get()?.let { service ->
+                        instrumentation.runOnMainSync {
+                            saved?.let { before ->
+                                service.player.pause()
+                                service.player.seekTo(before.index, before.positionMs)
+                                val after = QueueSnapshot.capture(service.player)
+                                assertTrue("Playback validation must preserve queue entries and order",
+                                    before.mediaIds == after.mediaIds && before.entryIds == after.entryIds &&
+                                        before.shuffleOrder == after.shuffleOrder && before.shuffleEnabled == after.shuffleEnabled &&
+                                        before.repeatMode == after.repeatMode && before.index == after.index)
+                                assertTrue("Playback validation must restore the paused position", abs(before.positionMs - after.positionMs) <= 500L)
+                                assertFalse(service.player.playWhenReady)
+                            }
+                        }
+                    }
+                    provider?.let {
+                        originalConfiguration?.let { config -> assertTrue("Playback validation must preserve source configuration", config == it.platformConfiguration()) }
+                        originalConfiguration?.let { _ -> assertTrue("Playback validation must preserve source revision", originalRevision == it.accountRevision.value) }
+                    }
+                } finally { context.unbindService(connection) }
+            }
+        }
+    }
+
+    @Test
+    fun installedSourcesRestoreTheSavedPausedQueueWithoutOpeningAnActivity() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("sourcePausedRestore") == "true")
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val persistence = PlaybackPersistence(context)
+        val saved = runBlocking {
+            persistence.load()?.withRestorePreferences(context.dataStore.data.first())
+        }
+        assumeTrue("A saved paused queue is required", saved != null && saved.items.isNotEmpty() && !saved.playWhenReady)
+        val expected = checkNotNull(saved)
+        val expectedItems = persistence.restoreItems(expected)
+        val connected = CountDownLatch(1)
+        val completed = CountDownLatch(1)
+        val reference = AtomicReference<MusicService?>()
+        val failure = AtomicReference<String?>()
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) completed.countDown()
+            }
+            override fun onPlayerError(error: PlaybackException) {
+                failure.set(error.errorCodeName)
+                completed.countDown()
+            }
+        }
+        val connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+                reference.set((binder as? MusicService.MusicBinder)?.service)
+                connected.countDown()
+            }
+            override fun onServiceDisconnected(name: ComponentName?) = Unit
+        }
+        assertTrue(context.bindService(Intent(context, MusicService::class.java), connection, Context.BIND_AUTO_CREATE))
+        try {
+            assertTrue("The saved service must bind", connected.await(10, TimeUnit.SECONDS))
+            val service = checkNotNull(reference.get())
+            instrumentation.runOnMainSync {
+                service.player.addListener(listener)
+                service.player.playerError?.let { failure.set(it.errorCodeName); completed.countDown() }
+                if (service.player.playbackState == Player.STATE_READY) completed.countDown()
+            }
+            assertTrue("The saved paused song must finish preparing", completed.await(30, TimeUnit.SECONDS))
+            assertEquals("Source initialization must not invalidate the restored request", null, failure.get())
+            instrumentation.runOnMainSync {
+                val player = service.player
+                assertEquals(Player.STATE_READY, player.playbackState)
+                assertFalse("Background validation must remain paused", player.playWhenReady)
+                assertEquals(expectedItems.map { it.mediaId }, List(player.mediaItemCount) { player.getMediaItemAt(it).mediaId })
+                assertEquals(expected.currentIndex, player.currentMediaItemIndex)
+                assertTrue("The saved position must remain unchanged", abs(expected.positionMs - player.currentPosition) <= 500L)
+                assertEquals(expected.repeatMode, player.repeatMode)
+                assertEquals(expected.shuffleModeEnabled && (!expected.isFmMode || expected.queueAutoplayEnabled), player.shuffleModeEnabled)
+            }
+        } finally {
+            reference.get()?.let { service -> instrumentation.runOnMainSync { service.player.removeListener(listener) } }
+            context.unbindService(connection)
+        }
+    }
+
     @Test
     fun repeatedSourceFailuresStopAcrossRealQueueTransitionsAndRetainTheQueue() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("issue59Recovery") == "true")
@@ -173,7 +372,7 @@ class MusicServiceQualityRecoveryTest {
     }
 
     @Test
-    fun stalledSourceRetriesItsQualityThenFallsBackWithoutDeletingCachedBytes() {
+    fun stalledSourceRetriesItsQualityThenPausesWithoutRejectingCachedBytes() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("issue57Recovery") == "true")
         verifyPausedSourceRecovery(
             listOf(
@@ -191,21 +390,155 @@ class MusicServiceQualityRecoveryTest {
                         StuckPlayerException(StuckPlayerException.STUCK_BUFFERING_NOT_LOADING, 4_000),
                         PlaybackException.ERROR_CODE_FAILED_RUNTIME_CHECK,
                     ),
-                    rejectsIdentity = true,
-                    invalidatesCache = false,
+                    rejectsIdentity = false,
+                    recovers = false,
                 ),
             ),
             verifyCache = true,
         )
     }
 
+    @Test
+    fun temporarySourceFailuresRetryThenPauseTheCurrentEntryWithoutSkippingSongs() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("issue112Recovery") == "true")
+        val request = androidx.media3.datasource.DataSpec.Builder().setUri("https://example.com/audio").build()
+        for (status in listOf(403, 404)) {
+            val response = androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException(
+                status, null, null, emptyMap(), request, byteArrayOf(),
+            )
+            val wrapped = com.ljyh.mei.source.api.SourceException(com.ljyh.mei.source.api.SourceErrorCode.NETWORK)
+                .apply { initCause(response) }
+            assertFalse("HTTP failures must retain their source refresh policy",
+                isTemporaryPlaybackFailure(PlaybackException.ERROR_CODE_IO_UNSPECIFIED, wrapped))
+        }
+        val outage = PlaybackException(
+            "Injected temporary source outage",
+            SourceNotFoundException(
+                "No playable source is available",
+                PlaybackResolutionException(emptyList(), SourceRuntimeUnavailableException()),
+            ),
+            PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+        )
+        val mixedOutage = PlaybackException(
+            "One source timed out while another needs permission",
+            SourceNotFoundException("No playable source is available", PlaybackResolutionException(
+                listOf(
+                    ResolutionAttempt(ProviderInstanceId("netease"), null, SourceErrorCode.TIMEOUT),
+                    ResolutionAttempt(ProviderInstanceId("compat.lx.test"), null, SourceErrorCode.PERMISSION_DENIED),
+                ),
+                SourceException(SourceErrorCode.PERMISSION_DENIED),
+            )),
+            PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+        )
+        verifyPausedSourceRecovery(
+            listOf(
+                RecoveryFailure(outage, rejectsIdentity = false),
+                RecoveryFailure(mixedOutage, rejectsIdentity = false),
+                RecoveryFailure(mixedOutage, rejectsIdentity = false, recovers = false),
+            ),
+            verifyCache = true,
+            verifyEntryChangeCancelsRecovery = true,
+            useCachedQueue = true,
+        )
+    }
+
+    @Test
+    fun installedSourceColdStartsInTheBackgroundAndReadsAnUncachedRecommendedTrack() = runBlocking {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("issue112ColdPlayback") == "true")
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val connected = CountDownLatch(1)
+        val reference = AtomicReference<MusicService?>()
+        val connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+                reference.set((binder as? MusicService.MusicBinder)?.service)
+                connected.countDown()
+            }
+            override fun onServiceDisconnected(name: ComponentName?) = Unit
+        }
+        assertTrue(context.bindService(Intent(context, MusicService::class.java), connection, Context.BIND_AUTO_CREATE))
+        try {
+            assertTrue("The saved playback service must bind", connected.await(10, TimeUnit.SECONDS))
+            val service = checkNotNull(reference.get())
+            kotlinx.coroutines.withTimeout(20_000) {
+                var ready = false
+                while (!ready) {
+                    instrumentation.runOnMainSync { ready = service.player.playbackState == Player.STATE_READY }
+                    if (!ready) kotlinx.coroutines.delay(100)
+                }
+            }
+            lateinit var before: QueueSnapshot
+            instrumentation.runOnMainSync {
+                assertFalse("The live source check requires a paused queue", service.player.playWhenReady)
+                before = QueueSnapshot.capture(service.player)
+            }
+            kotlinx.coroutines.delay(600)
+            val preferences = context.dataStore.data.first()
+            kotlinx.coroutines.withTimeout(20_000) { service.sourceRouter.registry.awaitInitialized() }
+            val source = service.sourceRouter.registry.requireProvider("netease") as ScriptMusicProvider
+            kotlinx.coroutines.withTimeout(25_000) { service.sourceRouter.account(source.id) }
+            val configuration = source.platformConfiguration().toMap()
+            val revision = source.accountRevision.value
+            val quality = preferences[MusicQualityKey]?.let(::normalizePlaybackQuality) ?: MusicQuality.EXHIGH.text
+            val cache = CacheManager.getSimpleCache(context)
+            val recommendations = kotlinx.coroutines.withTimeout(25_000) {
+                SharedOnlineRepository(service.sourceFeatures).screen("issue112-cold-playback", source.id)
+                    .dailyRecommendations().tracks
+            }
+            val track = recommendations.firstOrNull {
+                val mediaId = TrackRefCodec.mediaId(it.ref)
+                mediaId !in before.mediaIds && CacheManager.findFullyCachedPlaybackKey(cache, mediaId, quality) == null
+            }
+            assertNotNull("The recommendations must contain a fresh uncached track", track)
+            val pool = ScriptRuntime::class.java.getDeclaredField("sandboxes").apply { isAccessible = true }.get(null)
+            val current = ScriptSandboxPool::class.java.getDeclaredField("current").apply { isAccessible = true }
+            fun sandbox(): QuickJsSandbox? = (current.get(pool) as? ScriptSandboxPool.Entry<*>)
+                ?.connection?.value as? QuickJsSandbox
+            val previousPid = checkNotNull(sandbox()).processId
+            kotlinx.coroutines.delay(16_000)
+            kotlinx.coroutines.withTimeout(15_000) {
+                while (sandbox() != null) kotlinx.coroutines.delay(100)
+            }
+            val resource = kotlinx.coroutines.withTimeout(25_000) { source.resolve(checkNotNull(track).ref, quality) }
+            val newPid = checkNotNull(sandbox()).processId
+            assertTrue("A cold source request must bind a new isolated process", previousPid != newPid)
+            assertEquals("The real source must register its mediated resource", "mei-source", android.net.Uri.parse(resource.uri).scheme)
+            val audio = ScriptAudioDataSource()
+            val read = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                try {
+                    audio.open(DataSpec.Builder().setUri(resource.uri).setLength(4096L).build())
+                    audio.read(ByteArray(4096), 0, 4096)
+                } finally { audio.close() }
+            }
+            assertTrue("The cold resolved resource must return real audio bytes", read > 0)
+            instrumentation.sendStatus(0, android.os.Bundle().apply {
+                putString("stream", "Cold source read provider=${source.id} quality=${resource.quality} sandboxBefore=$previousPid sandboxAfter=$newPid bytes=$read\n")
+            })
+            instrumentation.runOnMainSync {
+                assertEquals("A background source read must preserve the saved queue", before, QueueSnapshot.capture(service.player))
+                assertFalse(service.player.playWhenReady)
+            }
+            assertEquals("A source read must preserve account configuration", configuration, source.platformConfiguration())
+            assertEquals("A source read must preserve account revision", revision, source.accountRevision.value)
+            assertEquals("A source read must preserve application preferences", preferences, context.dataStore.data.first())
+        } finally {
+            context.unbindService(connection)
+        }
+    }
+
     private data class RecoveryFailure(
         val error: PlaybackException,
         val rejectsIdentity: Boolean,
         val invalidatesCache: Boolean = rejectsIdentity,
+        val recovers: Boolean = true,
     )
 
-    private fun verifyPausedSourceRecovery(failures: List<RecoveryFailure>, verifyCache: Boolean = false) {
+    private fun verifyPausedSourceRecovery(
+        failures: List<RecoveryFailure>,
+        verifyCache: Boolean = false,
+        verifyEntryChangeCancelsRecovery: Boolean = false,
+        useCachedQueue: Boolean = false,
+    ) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val connected = CountDownLatch(1)
@@ -230,6 +563,8 @@ class MusicServiceQualityRecoveryTest {
         var injected = false
         var preservedQueue: QueueSnapshot? = null
         var preservedItems: List<MediaItem> = emptyList()
+        var fixtureInstalled = false
+        var wasPrepared = false
         val fakeCacheKeys = mutableListOf<String>()
         val retainedProbeKeys = mutableListOf<String>()
         val cache = CacheManager.getSimpleCache(context)
@@ -239,6 +574,11 @@ class MusicServiceQualityRecoveryTest {
             assertNotNull("The application must expose its MusicBinder", currentService)
             service = currentService!!
 
+            runBlocking { kotlinx.coroutines.withTimeout(10_000) { currentService.awaitPlaybackRestore() } }
+            val preferenceBefore = runBlocking { context.dataStore.data.first()[MusicQualityKey] }
+            val fixtureItems = if (useCachedQueue) {
+                cachedRecoveryItems(cache, fakeCacheKeys, preferenceBefore?.let(::normalizePlaybackQuality) ?: MusicQuality.EXHIGH.text)
+            } else emptyList()
             val initialReady = CountDownLatch(1)
             val readyListener = object : Player.Listener {
                 override fun onPlaybackStateChanged(playbackState: Int) {
@@ -247,12 +587,22 @@ class MusicServiceQualityRecoveryTest {
             }
             listener = readyListener
             instrumentation.runOnMainSync {
-                currentService.player.addListener(readyListener)
-                if (currentService.player.playbackState == Player.STATE_READY) initialReady.countDown()
+                val player = currentService.player
+                if (useCachedQueue) {
+                    assertFalse("The fixture may only replace a paused queue", player.playWhenReady)
+                    preservedQueue = QueueSnapshot.capture(player)
+                    preservedItems = List(player.mediaItemCount) { player.getMediaItemAt(it) }
+                    wasPrepared = player.playbackState != Player.STATE_IDLE
+                    fixtureInstalled = true
+                    player.stop()
+                    player.setMediaItems(fixtureItems, 0, 0L)
+                }
+                player.addListener(readyListener)
+                if (useCachedQueue) player.prepare()
+                if (player.playbackState == Player.STATE_READY) initialReady.countDown()
             }
-            assertTrue("A saved paused online song must become READY", initialReady.await(10, TimeUnit.SECONDS))
+            assertTrue("The paused online queue must become READY", initialReady.await(10, TimeUnit.SECONDS))
 
-            val preferenceBefore = runBlocking { context.dataStore.data.first()[MusicQualityKey] }
             lateinit var before: QueueSnapshot
             lateinit var mediaId: String
             instrumentation.runOnMainSync {
@@ -266,8 +616,10 @@ class MusicServiceQualityRecoveryTest {
                 assertFalse("Local files cannot verify the online resolver", item.metadata?.isLocal == true)
                 assertFalse("Podcast episodes have no music quality catalog", item.metadata?.isPodcast == true)
                 before = QueueSnapshot.capture(player)
-                preservedQueue = before
-                preservedItems = List(player.mediaItemCount) { player.getMediaItemAt(it) }
+                if (!useCachedQueue) {
+                    preservedQueue = before
+                    preservedItems = List(player.mediaItemCount) { player.getMediaItemAt(it) }
+                }
                 assertTrue("Every queue entry must retain its stable identity", before.entryIds.all { it != null })
                 player.removeListener(readyListener)
             }
@@ -322,15 +674,19 @@ class MusicServiceQualityRecoveryTest {
                     currentService.onPlayerError(failure.error)
                 }
 
-                val recoveryDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
-                assertTrue("Production recovery must resolve real source bytes", sourceResolved.await(20, TimeUnit.SECONDS))
-                instrumentation.runOnMainSync {
-                    if (recreatedSourceBuffered.get() && currentService.player.playbackState == Player.STATE_READY) {
-                        readyAfterRecovery.countDown()
+                if (failure.recovers) {
+                    val recoveryDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+                    assertTrue("Production recovery must resolve real source bytes", sourceResolved.await(20, TimeUnit.SECONDS))
+                    instrumentation.runOnMainSync {
+                        if (recreatedSourceBuffered.get() && currentService.player.playbackState == Player.STATE_READY) {
+                            readyAfterRecovery.countDown()
+                        }
                     }
+                    val remainingNanos = (recoveryDeadline - System.nanoTime()).coerceAtLeast(0L)
+                    assertTrue("The recreated source must reach READY within 20 seconds", readyAfterRecovery.await(remainingNanos, TimeUnit.NANOSECONDS))
+                } else {
+                    instrumentation.waitForIdleSync()
                 }
-                val remainingNanos = (recoveryDeadline - System.nanoTime()).coerceAtLeast(0L)
-                assertTrue("The recreated source must reach READY within 20 seconds", readyAfterRecovery.await(remainingNanos, TimeUnit.NANOSECONDS))
                 instrumentation.runOnMainSync {
                     val player = currentService.player
                     val after = QueueSnapshot.capture(player)
@@ -342,19 +698,26 @@ class MusicServiceQualityRecoveryTest {
                     assertEquals(before.repeatMode, after.repeatMode)
                     assertTrue("Recovery must retain the paused playback position", abs(before.positionMs - after.positionMs) <= 500L)
                     assertFalse("Injected recovery must remain inaudible", player.playWhenReady)
-                    assertEquals(Player.STATE_READY, player.playbackState)
-                    assertEquals(null, player.playerError)
-                    val source = actualSource.get()!!
-                    if (!failure.rejectsIdentity) {
-                        assertEquals("The first stall must retry the same effective quality", quality, source.actualQuality)
+                    assertFalse("An exhausted retry must not leave the quality menu loading", currentService.isLoadingMusicQualities.value)
+                    if (failure.recovers) {
+                        assertEquals(Player.STATE_READY, player.playbackState)
+                        assertEquals(null, player.playerError)
+                        val source = actualSource.get()!!
+                        if (!failure.rejectsIdentity) {
+                            assertEquals("A temporary failure must retry the same effective quality", quality, source.actualQuality)
+                        }
+                        assertEquals(
+                            "The menu selection must show the effective server quality",
+                            MusicQuality.entries.firstOrNull { it.text == source.actualQuality },
+                            currentService.currentMusicQuality.value,
+                        )
+                        assertNotNull(currentService.currentMusicQuality.value)
+                    } else {
+                        assertEquals("Exhausted transient recovery must retain the selected resource", fakeKey,
+                            provider.resolvedMediaSource(mediaId)?.cacheKey)
+                        assertEquals("Exhausted recovery must not resolve another quality", null, actualSource.get())
                     }
-                    assertEquals(
-                        "The menu selection must show the effective server quality",
-                        MusicQuality.entries.firstOrNull { it.text == source.actualQuality },
-                        currentService.currentMusicQuality.value,
-                    )
-                    assertNotNull(currentService.currentMusicQuality.value)
-                    assertEquals("Only a repeated or decoder failure may reject the source", failure.rejectsIdentity,
+                    assertEquals("Only a decoder failure may reject the source", failure.rejectsIdentity,
                         provider.isRejectedCachedSource(mediaId, fakeKey))
                 }
                 if (verifyCache) {
@@ -370,27 +733,54 @@ class MusicServiceQualityRecoveryTest {
                 val preferenceAfter = runBlocking { context.dataStore.data.first()[MusicQualityKey] }
                 assertEquals("Recovery must never rewrite the user's preferred quality", preferenceBefore, preferenceAfter)
             }
+            if (verifyEntryChangeCancelsRecovery) {
+                lateinit var pendingRecovery: kotlinx.coroutines.Job
+                var selectedIndex = -1
+                instrumentation.runOnMainSync {
+                    val player = currentService.player
+                    assertTrue("Changing entries requires another queue item", player.mediaItemCount > 1)
+                    currentService.resetRejectedPlaybackSources()
+                    currentService.onPlayerError(failures.first().error)
+                    pendingRecovery = MusicService::class.java.getDeclaredField("sourceRecoveryJob")
+                        .apply { isAccessible = true }.get(currentService) as kotlinx.coroutines.Job
+                    assertTrue("The bounded retry must wait before reopening the source", pendingRecovery.isActive)
+                    selectedIndex = if (player.currentMediaItemIndex == 0) 1 else 0
+                    player.seekTo(selectedIndex, 0L)
+                }
+                runBlocking { kotlinx.coroutines.withTimeout(5_000) { pendingRecovery.join() } }
+                instrumentation.runOnMainSync {
+                    val player = currentService.player
+                    assertTrue("Selecting another song must cancel the previous retry", pendingRecovery.isCancelled)
+                    assertEquals("A delayed retry must not return to the failed song", selectedIndex, player.currentMediaItemIndex)
+                    assertEquals(before.mediaIds, QueueSnapshot.capture(player).mediaIds)
+                    assertEquals(before.entryIds, QueueSnapshot.capture(player).entryIds)
+                    assertFalse("Changing entries must retain the paused playback intent", player.playWhenReady)
+                }
+            }
         } finally {
             try {
                 service?.let { currentService ->
                     instrumentation.runOnMainSync {
                         listener?.let(currentService.player::removeListener)
                         if (observerInstalled) currentService.mediaUriProvider.onSourceResolved = previousObserver
-                        if (injected) {
+                        if (injected || fixtureInstalled) {
                             currentService.resetRejectedPlaybackSources()
                             preservedQueue?.let { original ->
                                 val player = currentService.player
                                 val after = QueueSnapshot.capture(player)
-                                if (original.copy(positionMs = after.positionMs) != after ||
+                                if (fixtureInstalled || !failures.last().recovers || original.copy(positionMs = after.positionMs) != after ||
                                     abs(original.positionMs - after.positionMs) > 500L || player.playWhenReady
                                 ) {
+                                    player.currentMediaItem?.let { currentService.mediaUriProvider.invalidate(it.mediaId) }
                                     currentService.resetPlaybackSourcesForQualityChange()
-                                    player.activeDeck.setMediaItems(preservedItems, original.index, original.positionMs)
+                                    if (fixtureInstalled) player.stop()
+                                    if (preservedItems.isEmpty()) player.clearMediaItems()
+                                    else player.activeDeck.setMediaItems(preservedItems, original.index, original.positionMs)
                                     player.setPlaybackOrder(original.shuffleOrder)
                                     player.shuffleModeEnabled = original.shuffleEnabled
                                     player.repeatMode = original.repeatMode
                                     player.playWhenReady = false
-                                    player.prepare()
+                                    if (preservedItems.isNotEmpty() && (!fixtureInstalled || wasPrepared)) player.prepare()
                                 }
                             }
                         }
@@ -400,6 +790,32 @@ class MusicServiceQualityRecoveryTest {
                 fakeCacheKeys.forEach(cache::removeResource)
                 context.unbindService(connection)
             }
+        }
+    }
+
+    private fun cachedRecoveryItems(cache: SimpleCache, keys: MutableList<String>, quality: String): List<MediaItem> {
+        val audio = InstrumentationRegistry.getInstrumentation().context.assets.open("download-tags/blank.mp3").use { it.readBytes() }
+        val size = audio.size.toLong()
+        val qualities = if (quality == MusicQuality.DOLBY.text) listOf(quality, MusicQuality.SKY.text) else listOf(quality)
+        val baseId = System.currentTimeMillis() * 10
+        return (1..2).map { index ->
+            val id = (baseId + index).toString()
+            for (tier in qualities) {
+                val key = playbackCacheKey(id, tier, "recovery-fixture", size)
+                keys += key
+                val hole = cache.startReadWrite(key, 0L, size)
+                try {
+                    val file = cache.startFile(key, 0L, size)
+                    file.writeBytes(audio)
+                    cache.commitFile(file, size)
+                    val metadata = ContentMetadataMutations()
+                    ContentMetadataMutations.setContentLength(metadata, size)
+                    cache.applyContentMetadataMutations(key, metadata)
+                } finally {
+                    cache.releaseHoleSpan(hole)
+                }
+            }
+            Track(TrackRef(ProviderIds.NETEASE, id), "Recovery fixture $index", emptyList()).toMediaMetadata().toMediaItem()
         }
     }
 

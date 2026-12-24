@@ -3,6 +3,7 @@ package com.ljyh.mei.ui.model
 import com.ljyh.mei.data.model.Lyric
 import com.ljyh.mei.data.model.qq.u.LyricResult
 import com.ljyh.mei.data.model.qq.u.SearchResult
+import com.ljyh.mei.source.core.BoundSourceFeatures
 import com.mocharealm.accompanist.lyrics.core.model.SyncedLyrics
 
 
@@ -10,7 +11,11 @@ data class LyricData(
     val isVerbatim: Boolean = false,
     val isPureMusic: Boolean = false,
     val source: LyricSource = LyricSource.Empty,
-    val lyricLine: SyncedLyrics
+    val lyricLine: SyncedLyrics,
+    @Transient internal val privateSession: BoundSourceFeatures? = null,
+    @Transient internal val qqSongId: String? = null,
+    @Transient internal val isTimelineVerifiedWordFallback: Boolean = false,
+    @Transient internal val fromQQPlugin: Boolean = false,
 )
 
 
@@ -27,6 +32,7 @@ data class LyricCandidate(
     val variant: LyricVariant? = null,
     val preview: String = "",
     val isSelected: Boolean = false,
+    val isWordTimed: Boolean = false,
 )
 
 /** Stable per-song choices; a null variant retains the legacy source-only preference. */
@@ -36,6 +42,21 @@ enum class LyricVariant(val source: LyricSource) {
     NeteaseLrc(LyricSource.NetEaseCloudMusic),
     QqQrc(LyricSource.QQMusic),
     QqLrc(LyricSource.QQMusic),
+    ProviderLrc(LyricSource.Provider),
+    ProviderQrc(LyricSource.Provider),
+    ;
+
+    companion object {
+        val DefaultPriorityOrder = listOf(
+            AppleMusic,
+            NeteaseYrc,
+            QqQrc,
+            ProviderQrc,
+            NeteaseLrc,
+            QqLrc,
+            ProviderLrc,
+        )
+    }
 }
 
 sealed class LyricSourceData(val source: LyricSource, val priority: Int) {
@@ -43,10 +64,12 @@ sealed class LyricSourceData(val source: LyricSource, val priority: Int) {
     data class QQMusic(
         val lyric: LyricResult.MusicMusichallSongPlayLyricInfoGetPlayLyricInfo.Data,
         val isQRC: Boolean = true,
-        val lrcContent: String? = null
+        val lrcContent: String? = null,
+        val lineLyric: LyricResult.MusicMusichallSongPlayLyricInfoGetPlayLyricInfo.Data? = null,
     ) : LyricSourceData(LyricSource.QQMusic, 1)
 
     data class AM(val lyric: String) : LyricSourceData(LyricSource.AM, 3)
+    data class Provider(val lyric: com.ljyh.mei.source.api.SourceLyrics) : LyricSourceData(LyricSource.Provider, 0)
 }
 
 enum class LyricSource {
@@ -54,5 +77,6 @@ enum class LyricSource {
     NetEaseCloudMusic,
     QQMusic,
     AM,
-    Loading
+    Loading,
+    Provider,
 }

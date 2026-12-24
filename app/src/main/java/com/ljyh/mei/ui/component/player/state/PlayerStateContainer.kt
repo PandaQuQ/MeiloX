@@ -3,14 +3,15 @@ package com.ljyh.mei.ui.component.player.state
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -20,24 +21,45 @@ import androidx.media3.common.Player.STATE_READY
 import androidx.media3.common.util.UnstableApi
 import com.ljyh.mei.data.model.MediaMetadata
 import com.ljyh.mei.data.model.metadata
-import com.ljyh.mei.data.model.qq.u.SearchResult
 import com.ljyh.mei.data.model.room.Playlist
 import com.ljyh.mei.data.network.Resource
 import com.ljyh.mei.playback.PlayerConnection
 import com.ljyh.mei.playback.nextPlaybackMediaItemIndex
 import com.ljyh.mei.ui.component.player.PlayerViewModel
+import com.ljyh.mei.ui.component.player.component.applemusic.AppleMusicPlayerPage
 import com.ljyh.mei.ui.component.utils.LifecycleStartedEffect
 import com.ljyh.mei.ui.model.LyricData
 import com.ljyh.mei.utils.lyric.createDefaultLyricData
+import com.ljyh.mei.utils.lyric.lyricStorageKey
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
-import timber.log.Timber
 
 @UnstableApi
 class PlayerStateContainer(
     val playerViewModel: PlayerViewModel,
-    val playerConnection: PlayerConnection
+    val playerConnection: PlayerConnection,
+    private val detailVisibilityOverride: MutableState<Boolean?>,
+    internal val queueSelected: MutableState<Boolean>,
 ) {
+    internal var tabletDetailVisible: Boolean
+        get() = detailVisibilityOverride.value ?: true
+        set(visible) { detailVisibilityOverride.value = visible }
+
+    internal var phonePage: AppleMusicPlayerPage
+        get() = when {
+            detailVisibilityOverride.value != true -> AppleMusicPlayerPage.Artwork
+            queueSelected.value -> AppleMusicPlayerPage.Queue
+            else -> AppleMusicPlayerPage.Lyrics
+        }
+        set(page) {
+            if (page == AppleMusicPlayerPage.Artwork) {
+                detailVisibilityOverride.value = null
+            } else {
+                queueSelected.value = page == AppleMusicPlayerPage.Queue
+                detailVisibilityOverride.value = true
+            }
+        }
+
     var sliderPosition by mutableFloatStateOf(playerConnection.player.currentPosition.coerceAtLeast(0L).toFloat())
         internal set
 
@@ -66,16 +88,13 @@ class PlayerStateContainer(
     lateinit var mediaMetadata: State<MediaMetadata?>
         internal set
 
-    lateinit var lyricResult: State<LyricData>
-        internal set
-
-    lateinit var qqLyricSearch: State<Resource<SearchResult>>
-        internal set
-
     lateinit var checkSongLike: State<Resource<Boolean>>
         internal set
 
     lateinit var isLiked: State<Boolean>
+        internal set
+
+    lateinit var canLike: State<Boolean>
         internal set
 
     lateinit var allPlaylist: State<List<Playlist>>
@@ -115,17 +134,11 @@ internal fun playerProgressDuration(playerDuration: Long, metadataDuration: Long
     playerDuration.takeIf { it > 0L } ?: metadataDuration?.takeIf { it > 0L } ?: 0L
 
 @Composable
-internal fun rememberPlayerLikeState(result: Resource<Boolean>): State<Boolean> =
-    produceState(initialValue = result is Resource.Success && result.data, key1 = result) {
-        when (result) {
-            is Resource.Success -> value = result.data
-            Resource.Loading -> Unit
-            is Resource.Error -> {
-                Timber.tag("Player State").d(result.message)
-                value = false
-            }
-        }
-    }
+internal fun rememberPlayerLikeState(result: Resource<Boolean>): State<Boolean> {
+    val liked = remember { mutableStateOf(false) }
+    if (result != Resource.Loading) liked.value = result is Resource.Success && result.data
+    return liked
+}
 
 @Composable
 @UnstableApi
@@ -134,11 +147,14 @@ fun rememberPlayerStateContainer(
     playerConnection: PlayerConnection,
     progressUpdatesEnabled: Boolean = true,
 ): PlayerStateContainer {
-
+    val detailVisibilityOverride = rememberSaveable { mutableStateOf<Boolean?>(null) }
+    val queueSelected = rememberSaveable { mutableStateOf(false) }
     val container = remember(playerConnection) {
         PlayerStateContainer(
             playerViewModel = playerViewModel,
-            playerConnection = playerConnection
+            playerConnection = playerConnection,
+            detailVisibilityOverride = detailVisibilityOverride,
+            queueSelected = queueSelected,
         )
     }
 
@@ -151,9 +167,8 @@ fun rememberPlayerStateContainer(
     container.canSkipNext = playerConnection.canSkipNext.collectAsStateWithLifecycle()
     container.isFMMode = playerConnection.isFMMode.collectAsStateWithLifecycle()
 
-    container.lyricResult = playerViewModel.lyric.collectAsStateWithLifecycle()
-    container.qqLyricSearch = playerViewModel.searchResult.collectAsStateWithLifecycle()
     container.checkSongLike = playerViewModel.like.collectAsStateWithLifecycle()
+    container.canLike = playerViewModel.canLike.collectAsStateWithLifecycle()
     container.allPlaylist = playerViewModel.localPlaylists.collectAsStateWithLifecycle()
     container.myPlaylist = playerViewModel.myPlaylists.collectAsStateWithLifecycle()
 
@@ -201,15 +216,11 @@ fun rememberPlayerStateContainer(
     }
 
     LaunchedEffect(container.mediaMetadata.value) {
-        container.mediaMetadata.value?.let { meta ->
-            playerViewModel.mediaMetadata = meta
-        }
+        playerViewModel.mediaMetadata = container.mediaMetadata.value
     }
 
-    LaunchedEffect(container.mediaMetadata.value?.id) {
-        container.mediaMetadata.value?.let { meta ->
-            playerViewModel.getLike(meta.id)
-        }
+    LaunchedEffect(container.mediaMetadata.value?.trackRef) {
+        playerViewModel.getLike(container.mediaMetadata.value)
     }
 
     // Refresh as soon as sheet motion begins, before the full foreground fades in.
@@ -238,16 +249,19 @@ fun rememberPlayerStateContainer(
         }
     }
 
-    LaunchedEffect(container.mediaMetadata.value?.id) {
-        container.mediaMetadata.value?.let { meta ->
-            container.currentSongId = meta.id.toString()
-            playerViewModel.lyricManager.loadLyrics(meta)
-            container.lyricLine = playerViewModel.lyricManager.lyricData.value
-        }
-    }
+    val lyricManager = playerViewModel.lyricManager
+    val lyricMetadata = container.mediaMetadata.value
+    val lyricKey = lyricMetadata?.lyricStorageKey()
+    LifecycleStartedEffect(container, lyricManager, lyricMetadata) {
+        container.currentSongId = lyricKey
+        if (lyricKey == null || lyricMetadata == null ||
+            playerConnection.player.currentMediaItem?.metadata?.lyricStorageKey() != lyricKey
+        ) return@LifecycleStartedEffect
 
-    LaunchedEffect(container.lyricResult.value) {
-        container.lyricLine = container.lyricResult.value
+        lyricManager.loadLyrics(lyricMetadata)
+        lyricManager.lyricData.collect { lyricResult ->
+            if (lyricManager.songId == lyricKey) container.lyricLine = lyricResult
+        }
     }
 
     LaunchedEffect(nextMediaItem) {

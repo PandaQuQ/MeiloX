@@ -24,6 +24,7 @@ import androidx.media3.exoplayer.audio.ForwardingAudioOutput
 import androidx.media3.exoplayer.audio.ForwardingAudioOutputProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.ljyh.mei.constants.AudioOutputMode
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -65,9 +66,11 @@ class PlaybackBeatMeterTest {
         try {
             // Output buffering can already contain several seconds when the UI becomes visible.
             // Wait for freshly analyzed frames to reach the playback head, not just the decoder.
-            val levels = withTimeout(8_000) { meter.spectrum.take(150).toList() }
+            val levels = withTimeout(8_000) { meter.observeSpectrum { .2f }.take(150).toList() }
             assertTrue("Real output PCM must drive the background", levels.maxOf { it.low } > .05f)
             assertTrue(levels.maxOf { it.mid } > .05f && levels.maxOf { it.high } > .05f)
+            val normalZoom = levels.maxOf { it.zoomEnergy }
+            assertTrue("Regular playback must have a low zoom ceiling", normalZoom > 0f && normalZoom <= .058f)
             assertEquals(0, field(meter, "epoch"))
             SystemClock.sleep(300)
             val outputs = field(meter, "outputs") as CopyOnWriteArrayList<*>
@@ -83,6 +86,8 @@ class PlaybackBeatMeterTest {
             instrumentation.runOnMainSync { assertTrue(deck.isPlaying) }
             val resumed = withTimeout(8_000) { meter.spectrum.take(150).toList() }
             assertTrue(resumed.maxOf { it.low } > .05f)
+            assertTrue("Lyrics intensity must carry more zoom energy from the same PCM",
+                resumed.maxOf { it.zoomEnergy } > normalZoom)
             instrumentation.runOnMainSync { deck.pause() }
             val paused = withTimeout(2_000) { meter.spectrum.take(5).toList() }
             assertTrue(paused.all { it == PlaybackSpectrum.Zero })
@@ -102,8 +107,11 @@ class PlaybackBeatMeterTest {
         val observation = launch(start = CoroutineStart.UNDISPATCHED) { meter.spectrum.collect { levels += it } }
         try {
             instrumentation.runOnMainSync { second.volume = 0f }
-            delay(4_000)
-            assertTrue(levels.maxOf { it.low } > .05f)
+            // Start the handoff once analyzed PCM reaches the playback head. A device's
+            // initial output buffer can already occupy four seconds before analysis starts.
+            withTimeout(8_000) {
+                while (levels.none { it.low > .05f }) delay(40)
+            }
             levels.clear()
             repeat(10) { step ->
                 instrumentation.runOnMainSync {
@@ -188,6 +196,24 @@ class PlaybackBeatMeterTest {
                 instrumentation.runOnMainSync { fixed.release() }
             }
         } finally {
+            file.delete()
+        }
+    }
+
+    @Test
+    fun playbackPositionStaysContinuousAfterAudioOutputResumesFromStandby() {
+        val file = makeTone(durationSeconds = 10, sampleRate = 44_100, channels = 2)
+        val deck = createDeck(PlaybackBeatMeter(), file, initialVolume = 0f)
+        try {
+            waitForOutput(deck, "Playback must start before pausing") { it.currentPosition >= 1_200 }
+            onMain { deck.pause() }
+            SystemClock.sleep(3_500)
+            val pausedPosition = onMain { deck.currentPosition.also { deck.play() } }
+            waitForOutput(deck, "Playback must resume after standby") { it.currentPosition >= pausedPosition + 650 }
+            val cadence = samplePositionCadence(deck)
+            assertTrue("Lyrics must not freeze after playback resumes: $cadence", cadence.longestUpdateGapMs <= 200)
+        } finally {
+            onMain { deck.release() }
             file.delete()
         }
     }
@@ -447,7 +473,7 @@ class PlaybackBeatMeterTest {
                     DefaultAudioSink.Builder(context)
                         .setEnableFloatOutput(enableFloatOutput)
                         .setEnableAudioOutputPlaybackParameters(true)
-                        .setAudioOutputProvider(meter.wrap(AudioTrackAudioOutputProvider.Builder(context).build()))
+                        .setAudioOutputProvider(meter.wrap(ProfileAudioOutputProvider(context, AudioOutputMode.AudioTrack)))
                         .build()
             }).experimentalSetDynamicSchedulingEnabled(dynamicSchedulingEnabled).build()
             deck.addListener(object : Player.Listener {

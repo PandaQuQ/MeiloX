@@ -1,10 +1,14 @@
 package com.ljyh.mei.ui.component.player.component
 
+import com.ljyh.mei.data.model.MediaMetadata
+import com.ljyh.mei.ui.component.player.AutoMixVisuals
 import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeAlignment
 import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeLine
+import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeSyllable
 import com.mocharealm.accompanist.lyrics.core.model.synced.SyncedLine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -14,6 +18,142 @@ class LyricScrollPolicyTest {
         SyncedLine("Second", null, 15_000, 20_000),
         SyncedLine("After the interlude", null, 30_000, 35_000),
     )
+
+    @Test
+    fun wordTimedRowSpringRespondsToTheGapBetweenVocalLines() {
+        val quick = timedWordRowSpring(-120)
+        val long = timedWordRowSpring(1_400)
+        assertEquals(timedWordRowSpring(200).stiffness, quick.stiffness, 0f)
+        assertEquals(timedWordRowSpring(750).stiffness, long.stiffness, 0f)
+        assertEquals(0.9f, quick.dampingRatio, 0.0001f)
+        assertEquals(0.78f, long.dampingRatio, 0.0001f)
+        assertTrue(quick.stiffness > timedWordRowSpring(475).stiffness)
+        assertTrue(timedWordRowSpring(475).stiffness > long.stiffness)
+    }
+
+    @Test
+    fun contiguousSoloTimedLyricsLeadTheRawFocusSwitchBy499Millis() {
+        val vocals = listOf(
+            timedLine(10_000, 12_000, KaraokeAlignment.Start),
+            timedLine(12_000, 14_000, KaraokeAlignment.Unspecified),
+            timedLine(14_000, 16_000, KaraokeAlignment.Start),
+        )
+
+        assertEquals(11_501, timedWordFollowCue(vocals, 0))
+        assertEquals(13_501, timedWordFollowCue(vocals, 1))
+        assertNull(timedWordFollowCue(vocals, 2))
+        assertEquals(0, lyricFocusLineIndex(vocals, 11_501))
+        assertEquals(1, lyricFocusLineIndex(vocals, 12_000))
+    }
+
+    @Test
+    fun aVocalGapReducesTheLeadAndSkipsCuesAtOrAfterTheRawSwitch() {
+        val outgoing = timedLine(10_000, 12_000)
+        fun cueAfterGap(gap: Int) = timedWordFollowCue(listOf(outgoing, timedLine(12_000 + gap, 14_000)), 0)
+
+        assertEquals(11_519, cueAfterGap(200))
+        assertEquals(11_524, cueAfterGap(225))
+        assertEquals(11_538, cueAfterGap(300))
+        assertEquals(11_999, cueAfterGap(1_179))
+        assertNull(cueAfterGap(1_180))
+        assertNull(cueAfterGap(1_181))
+    }
+
+    @Test
+    fun anOverlapCanMakeTheRawFocusSwitchEarlierThanTheCue() {
+        val outgoing = timedLine(10_000, 12_000)
+
+        assertEquals(11_501, timedWordFollowCue(listOf(outgoing, timedLine(11_900, 14_000)), 0))
+        assertEquals(11_501, timedWordFollowCue(listOf(outgoing, timedLine(11_502, 14_000)), 0))
+        assertNull(timedWordFollowCue(listOf(outgoing, timedLine(11_501, 14_000)), 0))
+        assertNull(timedWordFollowCue(listOf(outgoing, timedLine(11_500, 14_000)), 0))
+    }
+
+    @Test
+    fun aShortOutgoingLyricCanHaveAFollowCueBeforeItsOwnStart() {
+        val vocals = listOf(
+            timedLine(10_000, 11_800),
+            timedLine(11_800, 12_000),
+            timedLine(12_000, 14_000),
+        )
+
+        assertEquals(11_301, timedWordFollowCue(vocals, 0))
+        assertEquals(11_501, timedWordFollowCue(vocals, 1))
+        assertEquals(0, lyricFocusLineIndex(vocals, 11_501))
+        assertEquals(1, lyricFocusLineIndex(vocals, 11_800))
+    }
+
+    @Test
+    fun timedWordFollowAllowsAlternatingSoloRolesWithoutOverlappingVocals() {
+        val outgoing = timedLine(10_000, 12_000)
+        val incoming = timedLine(12_000, 14_000, KaraokeAlignment.End)
+        val overlap = timedLine(11_900, 14_000, KaraokeAlignment.End)
+
+        assertEquals(11_501, timedWordFollowCue(listOf(outgoing, incoming), 0))
+        assertNull(timedWordFollowCue(listOf(outgoing, overlap), 0))
+    }
+
+    @Test
+    fun timedWordFollowRequiresAdjacentLeadLyricsWithoutAccompaniment() {
+        val outgoing = timedLine(10_000, 12_000)
+        val incoming = timedLine(12_000, 14_000)
+        val harmony = KaraokeLine.AccompanimentKaraokeLine(
+            syllables = outgoing.syllables,
+            translation = null,
+            alignment = KaraokeAlignment.End,
+            start = 10_000,
+            end = 12_000,
+        )
+
+        assertNull(timedWordFollowCue(emptyList(), 0))
+        assertNull(timedWordFollowCue(listOf(outgoing, incoming), -1))
+        assertNull(timedWordFollowCue(listOf(outgoing, SyncedLine("Line only", null, 12_000, 14_000)), 0))
+        assertNull(timedWordFollowCue(listOf(outgoing, harmony, incoming), 0))
+        assertNull(timedWordFollowCue(listOf(outgoing.copy(accompanimentLines = listOf(harmony)), incoming), 0))
+        assertNull(timedWordFollowCue(listOf(outgoing, incoming.copy(syllables = emptyList())), 0))
+    }
+
+    @Test
+    fun viewportAnticipationRequiresForwardPlaybackAtOrAfterTheCue() {
+        assertEquals(0, timedWordViewportTarget(0, 0, 11_501, 11_484, 11_500))
+        assertEquals(1, timedWordViewportTarget(0, 0, 11_501, 11_500, 11_501))
+        assertEquals(0, timedWordViewportTarget(0, 0, 11_501, 11_501, 11_501))
+        assertEquals(1, timedWordViewportTarget(0, 0, 11_501, 11_600, 11_616))
+    }
+
+    @Test
+    fun pausedViewportKeepsItsAnticipatedLineAndAPlayingChainTakesOneStep() {
+        assertEquals(1, timedWordViewportTarget(0, 1, 11_501, 11_600, 11_600, positionedByCue = true))
+        assertEquals(2, timedWordViewportTarget(0, 1, 11_501, 11_600, 11_616, positionedByCue = true))
+        assertEquals(2, timedWordViewportTarget(0, 2, null, 11_616, 11_632, positionedByCue = true))
+    }
+
+    @Test
+    fun viewportUsesTheRawFocusWhenPlaybackJumpsPastTheAnticipatedLineOrGoesBackward() {
+        assertEquals(4, timedWordViewportTarget(4, 1, 11_501, 11_500, 16_000, positionedByCue = true))
+        assertEquals(0, timedWordViewportTarget(0, 2, 11_501, 12_500, 11_550, positionedByCue = true))
+    }
+
+    @Test
+    fun lateAccompanimentCanPullTheViewportBackFromAnUpcomingLine() {
+        val harmony = KaraokeLine.AccompanimentKaraokeLine(
+            syllables = emptyList(),
+            translation = null,
+            alignment = KaraokeAlignment.Start,
+            start = 300,
+            end = 500,
+        )
+        val vocals = listOf(timedLine(0, 100), harmony, timedLine(1_000, 3_000), timedLine(3_000, 5_000))
+        val harmonyOwners = mapOf(1 to 0)
+        val upcomingIndex = lyricFocusLineIndex(vocals, 100, harmonyOwners)
+        val harmonyIndex = lyricFocusLineIndex(vocals, 300, harmonyOwners)
+        val nextCue = timedWordFollowCue(vocals, upcomingIndex)
+
+        assertEquals(2, upcomingIndex)
+        assertEquals(0, harmonyIndex)
+        assertEquals(2_501, nextCue)
+        assertEquals(0, timedWordViewportTarget(harmonyIndex, upcomingIndex, nextCue, 100, 300))
+    }
 
     @Test
     fun openingDuringPlaybackStartsAtTheCurrentLine() {
@@ -54,6 +194,102 @@ class LyricScrollPolicyTest {
         assertEquals(listOf(1, 2), latestMainLyricLineIndices(duet, 18_000))
         assertEquals(listOf(1, 2), activeMainLyricLineIndices(duet, 18_000))
         assertEquals(1, lyricFocusLineIndex(duet, 18_000))
+    }
+
+    @Test
+    fun interludeStartsWhenBothSingersFinishAndEndsAtTheNextVocal() {
+        val duet = listOf(
+            mainLine(KaraokeAlignment.Start, 0, 20_000),
+            mainLine(KaraokeAlignment.End, 12_000, 13_000),
+            mainLine(KaraokeAlignment.Start, 26_000, 35_000),
+        )
+
+        val gaps = lyricQuietIntervals(duet)
+        assertEquals(listOf(20_000 until 26_000), gaps)
+        assertEquals(null, lyricQuietIntervalAt(gaps, 13_000))
+        assertEquals(gaps.single(), lyricQuietIntervalAt(gaps, 20_000))
+        assertEquals(null, lyricQuietIntervalAt(gaps, 26_000))
+    }
+
+    @Test
+    fun accompanimentSplitsSilenceAndContributesMotionBoundaries() {
+        val attached = KaraokeLine.AccompanimentKaraokeLine(
+            syllables = emptyList(),
+            translation = null,
+            alignment = KaraokeAlignment.Start,
+            start = 10_000,
+            end = 16_000,
+        )
+        val vocals = listOf(
+            mainLine(KaraokeAlignment.Start, 0, 10_000, listOf(attached)),
+            attached.copy(start = 21_000, end = 24_000),
+            mainLine(KaraokeAlignment.End, 29_000, 35_000),
+        )
+        val boundaries = lyricMotionBoundaries(vocals)
+
+        assertEquals(emptyList<IntRange>(), lyricQuietIntervals(vocals, mapOf(1 to 0)))
+        assertEquals(listOf(0, 10_000, 16_000, 21_000, 24_000, 29_000, 35_000), boundaries)
+        assertEquals(1, lyricMotionBoundaryIndex(boundaries, 15_999))
+        assertEquals(2, lyricMotionBoundaryIndex(boundaries, 16_000))
+    }
+
+    @Test
+    fun delayedAccompanimentLeavesQuietIntervalsOnBothSides() {
+        val harmony = KaraokeLine.AccompanimentKaraokeLine(
+            syllables = emptyList(),
+            translation = null,
+            alignment = KaraokeAlignment.Start,
+            start = 7_000,
+            end = 8_000,
+        )
+        val vocals = listOf(
+            mainLine(KaraokeAlignment.Start, 0, 1_000, listOf(harmony)),
+            mainLine(KaraokeAlignment.Start, 14_000, 15_000),
+        )
+
+        val gaps = lyricQuietIntervals(vocals)
+        assertEquals(listOf(1_000 until 7_000, 8_000 until 14_000), gaps)
+        assertEquals(gaps[0], lyricQuietIntervalAt(gaps, 6_999))
+        assertEquals(null, lyricQuietIntervalAt(gaps, 7_000))
+        assertEquals(gaps[1], lyricQuietIntervalAt(gaps, 8_000))
+        assertEquals(listOf(0, 1_000, 7_000, 8_000, 14_000, 15_000), lyricMotionBoundaries(vocals))
+    }
+
+    @Test
+    fun attachedVocalsCountBeforeTheirLeadButStopAtItsReplacement() {
+        val earlyHarmony = KaraokeLine.AccompanimentKaraokeLine(
+            syllables = emptyList(),
+            translation = null,
+            alignment = KaraokeAlignment.Start,
+            start = 6_000,
+            end = 7_000,
+        )
+        val vocals = listOf(
+            mainLine(
+                KaraokeAlignment.Start,
+                14_000,
+                15_000,
+                listOf(earlyHarmony, earlyHarmony.copy(start = 15_500, end = 27_000)),
+            ),
+            mainLine(KaraokeAlignment.Start, 16_000, 17_000),
+            mainLine(KaraokeAlignment.Start, 30_000, 31_000),
+        )
+
+        assertEquals(
+            listOf(0 until 6_000, 7_000 until 14_000, 17_000 until 30_000),
+            lyricQuietIntervals(vocals),
+        )
+    }
+
+    @Test
+    fun supersededTimingDoesNotHideTheIntroOrInterlude() {
+        val vocals = listOf(
+            mainLine(KaraokeAlignment.End, 6_000, 35_000),
+            mainLine(KaraokeAlignment.End, 10_000, 12_000),
+            mainLine(KaraokeAlignment.Start, 20_000, 25_000),
+        )
+
+        assertEquals(listOf(0 until 6_000, 12_000 until 20_000), lyricQuietIntervals(vocals))
     }
 
     @Test
@@ -255,6 +491,40 @@ class LyricScrollPolicyTest {
         assertFalse(isLyricLineVisible(500, 0, 0, 1_000, 200))
     }
 
+    @Test
+    fun autoMixLyricProgressMatchesArtworkProgressAcrossLongAndShortMixes() {
+        val incoming = MediaMetadata(
+            id = 2L,
+            title = "Next",
+            coverUrl = "",
+            artists = emptyList(),
+            duration = 180_000,
+            album = MediaMetadata.Album(2L, "Album"),
+        )
+        for (durationMs in listOf(2_000L, 8_000L, 12_000L)) {
+            var audioProgress = 0f
+            val visuals = AutoMixVisuals(
+                incoming = incoming,
+                audioProgress = { audioProgress },
+                durationMs = durationMs,
+                incomingPositionMs = { 0L },
+            )
+            for (step in 0..20) {
+                audioProgress = step / 20f
+                assertEquals(
+                    "duration=$durationMs step=$step",
+                    visuals.artworkProgress(),
+                    visuals.lyricProgress(),
+                    0f,
+                )
+            }
+            audioProgress = 0.5f
+            assertEquals(0f, visuals.lyricProgress(), 0f)
+            audioProgress = 1f
+            assertEquals(1f, visuals.lyricProgress(), 0f)
+        }
+    }
+
     private fun mainLine(
         alignment: KaraokeAlignment,
         start: Int,
@@ -268,4 +538,18 @@ class LyricScrollPolicyTest {
         end = end,
         accompanimentLines = accompanimentLines,
     )
+
+    private fun timedLine(
+        start: Int,
+        end: Int,
+        alignment: KaraokeAlignment = KaraokeAlignment.Start,
+    ): KaraokeLine.MainKaraokeLine {
+        val mid = start + (end - start) / 2
+        return mainLine(alignment, start, end).copy(
+            syllables = listOf(
+                KaraokeSyllable("Lead ", start, mid),
+                KaraokeSyllable("vocal", mid, end),
+            ),
+        )
+    }
 }

@@ -44,8 +44,8 @@ class DownloadLibraryDataTest {
         assertEquals(listOf("local"), buildDownloadLibraryEntries(songs, tasks, filter = DownloadLibraryFilter.Local).map { it.key })
         assertEquals(setOf("active", "paused", "failed"), buildDownloadLibraryEntries(songs, tasks, filter = DownloadLibraryFilter.Active).map { it.key }.toSet())
         assertFalse(buildDownloadLibraryEntries(songs, tasks).first { it.key == "missing" }.canPlay)
-        val incomplete = buildDownloadLibraryEntries(songs, listOf(DownloadTask("download", status = DownloadStatus.PAUSED)))
-        assertFalse(incomplete.first { it.key == "download" }.canPlay)
+        val replacing = buildDownloadLibraryEntries(songs, listOf(DownloadTask("download", status = DownloadStatus.PAUSED)))
+        assertTrue(replacing.first { it.key == "download" }.canPlay)
     }
 
     @Test

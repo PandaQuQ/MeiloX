@@ -1,16 +1,12 @@
 package com.ljyh.mei.utils.lyric
 
 import com.mocharealm.accompanist.lyrics.core.model.SyncedLyrics
+import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeLine
 import com.mocharealm.accompanist.lyrics.core.model.synced.UncheckedSyncedLine
 import com.mocharealm.accompanist.lyrics.core.parser.ILyricsParser
 import com.mocharealm.accompanist.lyrics.core.utils.LrcMetadataHelper
-import kotlin.math.abs
 
-private data class TranslationLine(val time: Int, val text: String)
 object LRCParser : ILyricsParser {
-    private val lrcLineRegex = Regex("\\[(\\d{1,2}:\\d{1,2}[.:]\\d{2,3})]+(.*)")
-    // A separate regex for parsing translation files
-    private val translationLrcRegex = Regex("\\[(\\d{2}):(\\d{2})[.:](\\d{2,3})](.*)")
     private val timeStampRegex = Regex("\\[(\\d{1,2}:\\d{1,2}[.:]\\d{2,3})]")
 
 
@@ -22,22 +18,57 @@ object LRCParser : ILyricsParser {
      * @return 包含合并后歌词的 SyncedLyrics 对象。
      */
     fun parse(mainLrc: String, translationLrc: String?): SyncedLyrics {
-        val lyricsLines = LrcMetadataHelper.removeAttributes(mainLrc.lines())
+        val rawLines = mainLrc.lines()
+        val mainOffsetMs = extractLyricHeaderOffsetMs(rawLines)
+        val lyricsLines = LrcMetadataHelper.removeAttributes(rawLines)
 
-        var data = lyricsLines
-            .flatMap { line -> parseLine(line) }
+        val data = lyricsLines
+            .flatMap { line -> parseLine(line, mainOffsetMs) }
             .sortedBy { it.start }
 
-        if (!translationLrc.isNullOrBlank()) {
-            data = data.mergeWithExternalTranslation(translationLrc)
-        }
-
-        val finalLines = data
+        val finalLines = TranslationHelper.mergeLRC(data, translationLrc)
             .rearrangeTime()
             .map { it.toSyncedLine() }
             .filter { it.content.isNotBlank() }
 
         return SyncedLyrics(lines = finalLines)
+    }
+
+    internal fun parseCloudWithWordTiming(mainLrc: String, wordLyrics: SyncedLyrics): SyncedLyrics? {
+        val rawLines = mainLrc.lines()
+        val offset = extractLyricHeaderOffsetMs(rawLines)
+        val linesByStart = LrcMetadataHelper.removeAttributes(rawLines)
+            .flatMap { parseLine(it) }
+            .groupBy { it.start }
+        // YRC credits are synthetic one-millisecond rows.
+        val wordsByStart = wordLyrics.lines.filterIsInstance<KaraokeLine.MainKaraokeLine>()
+            .filter { it.duration > 1 }
+            .groupBy { it.start }
+        val adjustedStartCounts = linesByStart.keys
+            .groupingBy { shiftHeaderTimestamp(it, offset) }.eachCount()
+
+        var foundPair = false
+        val merged = linesByStart.entries.sortedBy { it.key }.flatMap { (rawStart, lines) ->
+            val start = shiftHeaderTimestamp(rawStart, offset)
+            val words = wordsByStart[start]?.singleOrNull()
+            val mainText = words?.syllables?.joinToString("") { it.content }?.trim()
+            val main = lines.singleOrNull { it.content == mainText }
+            // The word-timed track is the independent evidence for which text is sung.
+            if (main != null && adjustedStartCounts[start] == 1 && lines.size == 2 &&
+                lines.all { it.content.isNotBlank() && !it.content.startsWith("//") }
+            ) {
+                foundPair = true
+                val translation = lines.first { it !== main }
+                listOf(main.copy(start = start, translation = translation.content))
+            } else {
+                lines.map { it.copy(start = start) }
+            }
+        }
+        return if (foundPair) {
+            SyncedLyrics(lines = merged.rearrangeTime().map { it.toSyncedLine() }.filter { it.content.isNotBlank() })
+        } else {
+            null
+        }
     }
 
     override fun canParse(content: String): Boolean {
@@ -49,9 +80,10 @@ object LRCParser : ILyricsParser {
      * 这个实现保留了原始功能：处理元数据和在同一文件中交错的翻译行。
      */
     override fun parse(lines: List<String>): SyncedLyrics {
+        val mainOffsetMs = extractLyricHeaderOffsetMs(lines)
         val lyricsLines = LrcMetadataHelper.removeAttributes(lines)
         val data = lyricsLines
-            .flatMap { line -> parseLine(line) }
+            .flatMap { line -> parseLine(line, mainOffsetMs) }
             .combineRawWithTranslation()
             .rearrangeTime()
             .map { it.toSyncedLine() }
@@ -61,7 +93,7 @@ object LRCParser : ILyricsParser {
     }
 
 
-    private fun parseLine(content: String): List<UncheckedSyncedLine> {
+    private fun parseLine(content: String, headerOffsetMs: Int = 0): List<UncheckedSyncedLine> {
         val line = content.trim()
 
         // 查找所有时间戳
@@ -81,51 +113,13 @@ object LRCParser : ILyricsParser {
         return timeStamps.map { match ->
             val time = match.groups[1]?.value ?: ""
             UncheckedSyncedLine(
-                start = time.parseAsTime(),
+                start = shiftHeaderTimestamp(time.parseAsTime(), headerOffsetMs),
                 end = 0,
                 content = lyricText,
                 translation = null
             )
         }
     }
-    /**
-     * 新增：高效地将外部翻译文本合并到歌词行列表中。
-     */
-    private fun List<UncheckedSyncedLine>.mergeWithExternalTranslation(translationLrc: String): List<UncheckedSyncedLine> {
-        val mainLines = this
-
-        val translationLines = translationLrc.lines().mapNotNull { line ->
-            translationLrcRegex.matchEntire(line.trim())?.let { match ->
-                try {
-                    val time = match.groupValues[1] + ":" + match.groupValues[2] + "." + match.groupValues[3]
-                    val text = match.groupValues[4].trim()
-                    if (text.startsWith("//")) null
-                    else TranslationLine(time.parseAsTime(), text)
-                } catch (e: Exception) { null }
-            }
-        }
-
-        if (translationLines.isEmpty()) return mainLines
-        val finalLines = mutableListOf<UncheckedSyncedLine>()
-        var j = 0
-
-        for (mainLine in mainLines) {
-            while (j < translationLines.size - 1 &&
-                abs(translationLines[j].time - mainLine.start) > abs(translationLines[j + 1].time - mainLine.start)
-            ) {
-                j++
-            }
-
-            // Assign the translation if found
-            if (j < translationLines.size) {
-                finalLines.add(mainLine.copy(translation = translationLines[j].text))
-            } else {
-                finalLines.add(mainLine)
-            }
-        }
-        return finalLines
-    }
-
     /**
      * 原始方法：用于处理在同一文件中、时间戳完全相同的交错翻译。
      */

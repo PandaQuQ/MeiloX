@@ -1,10 +1,11 @@
 package com.ljyh.mei.ui.screen.setting
 
+import io.github.neoruaa.glasmio.core.swipeBackExcluded
+import io.github.neoruaa.glasmio.core.IosPageHorizontalPadding
+import com.ljyh.mei.ui.navigation.meiloxHeaderAction
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,7 +20,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -31,20 +31,17 @@ import com.ljyh.mei.constants.EqualizerPresetKey
 import com.ljyh.mei.playback.EqualizerBand
 import com.ljyh.mei.playback.EqualizerPreset
 import io.github.neoruaa.glasmio.ui.GlasmioButton
-import io.github.neoruaa.glasmio.ui.GlasmioCard
 import io.github.neoruaa.glasmio.glass.GlassEmphasis
-import io.github.neoruaa.glasmio.ui.GlasmioIconButton
 import io.github.neoruaa.glasmio.ui.GlasmioSlider
-import io.github.neoruaa.glasmio.ui.GlasmioSwitch
-import io.github.neoruaa.glasmio.scaffold.GlasmioPinnedListPage
-import io.github.neoruaa.glasmio.ui.GlasmioGroupedList
-import io.github.neoruaa.glasmio.icons.SfIcon
+import io.github.neoruaa.glasmio.scaffold.glasmioHorizontalContentPadding
+import io.github.neoruaa.glasmio.scaffold.glasmioHorizontalEdgeToEdge
+import com.ljyh.mei.ui.navigation.MeiloXPinnedListPage
 import io.github.neoruaa.glasmio.icons.SfSymbol
 import com.ljyh.mei.ui.local.LocalNavController
 import com.ljyh.mei.ui.local.LocalPlayerAwareWindowInsets
 import com.ljyh.mei.utils.rememberEnumPreference
 import com.ljyh.mei.utils.rememberPreference
-import java.util.Locale
+import androidx.compose.ui.platform.LocalConfiguration
 
 @Composable
 fun EqualizerSettings() {
@@ -87,30 +84,29 @@ fun EqualizerSettings() {
         setSerializedGains(updated.joinToString(","))
     }
 
-    GlasmioPinnedListPage(
+    MeiloXPinnedListPage(
         title = stringResource(R.string.equalizer),
         onNavigateBack = navController::navigateUp,
         bottomPadding = insets.calculateBottomPadding(),
+        horizontalContentPadding = 0.dp,
+        largeTitleHorizontalPadding = IosPageHorizontalPadding + 4.dp,
         actions = {
-            GlasmioButton(onClick = { applyPreset(EqualizerPreset.Flat) }) {
-                Text(stringResource(R.string.equalizer_reset))
-            }
+            listOf(meiloxHeaderAction(
+                key = "equalizer.reset",
+                contentDescription = stringResource(R.string.equalizer_reset),
+                onClick = { applyPreset(EqualizerPreset.Flat) },
+            ) { Text(stringResource(R.string.equalizer_reset)) })
         },
     ) {
         item {
-            GlasmioCard(Modifier.fillMaxWidth(), onClick = { setEnabled(!enabled) }) {
-                Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    SfIcon("slider.vertical.3", null)
-                    Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-                        Text(stringResource(R.string.equalizer_enabled))
-                        Text(
-                            stringResource(R.string.equalizer_processing_description),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    GlasmioSwitch(enabled, setEnabled)
-                }
+            SettingsGroupedList(Modifier.padding(horizontal = IosPageHorizontalPadding)) {
+                SettingsToggleRow(
+                    title = stringResource(R.string.equalizer_enabled),
+                    symbol = "slider.vertical.3",
+                    description = stringResource(R.string.equalizer_processing_description),
+                    checked = enabled,
+                    onCheckedChange = setEnabled,
+                )
             }
         }
         item {
@@ -118,11 +114,19 @@ fun EqualizerSettings() {
                 stringResource(R.string.equalizer_preset),
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 4.dp, top = 8.dp),
+                modifier = Modifier.padding(start = IosPageHorizontalPadding + 4.dp, top = 8.dp),
             )
         }
         item {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyRow(
+                modifier = Modifier.fillMaxWidth().glasmioHorizontalEdgeToEdge().swipeBackExcluded(),
+                contentPadding = glasmioHorizontalContentPadding(
+                    PaddingValues(start = IosPageHorizontalPadding, end = 16.dp),
+                ),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                // The page overscroll effect clips this row's layer, including button shadows.
+                overscrollEffect = null,
+            ) {
                 items(EqualizerPreset.entries, key = EqualizerPreset::name) { item ->
                     GlasmioButton(
                         onClick = { applyPreset(item) },
@@ -135,7 +139,7 @@ fun EqualizerSettings() {
             }
         }
         item(key = "equalizer-bands") {
-            GlasmioGroupedList {
+            SettingsGroupedList(Modifier.padding(horizontal = IosPageHorizontalPadding)) {
                 EqualizerSliderCard(
                     title = stringResource(R.string.equalizer_preamp), value = previewPreamp ?: preamp, enabled = enabled,
                     onValueChange = {
@@ -166,15 +170,11 @@ private fun EqualizerSliderCard(
     onValueChange: (Float) -> Unit,
     valueRange: ClosedFloatingPointRange<Float>,
 ) {
-    GlasmioCard(Modifier.fillMaxWidth()) {
-        Column(Modifier.fillMaxWidth().padding(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(title, modifier = Modifier.weight(1f))
-                Text(
-                    String.format(Locale.getDefault(), "%+.1f dB", value),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+    SettingsSliderRow(
+        title = title,
+        valueLabel = String.format(LocalConfiguration.current.locales[0], "%+.1f dB", value),
+        enabled = enabled,
+        slider = {
             GlasmioSlider(
                 value = value,
                 onValueChange = onValueChange,
@@ -182,8 +182,8 @@ private fun EqualizerSliderCard(
                 valueRange = valueRange,
                 enabled = enabled,
             )
-        }
-    }
+        },
+    )
 }
 
 @StringRes

@@ -1,11 +1,13 @@
 package com.ljyh.mei.ui.glass
 
 import io.github.neoruaa.glasmio.core.GlassAppearance
+import io.github.neoruaa.glasmio.core.GlasmioTheme
 import io.github.neoruaa.glasmio.core.LocalGlassAppearance
 import io.github.neoruaa.glasmio.core.LocalGlassColors
 import io.github.neoruaa.glasmio.core.LocalGlassDimensions
 import io.github.neoruaa.glasmio.core.defaultGlassColors
 import io.github.neoruaa.glasmio.glass.GlasmioMenuAnchorState
+import io.github.neoruaa.glasmio.glass.GlasmioBackdropHost
 import io.github.neoruaa.glasmio.glass.GlasmioToolbarActionStyle
 import io.github.neoruaa.glasmio.glass.GlassSurface
 import io.github.neoruaa.glasmio.glass.GraphicsLayerBlockScope
@@ -30,6 +32,8 @@ import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.icons.SfSymbol
 import io.github.neoruaa.glasmio.scaffold.GlasmioPinnedListPage
 import io.github.neoruaa.glasmio.scaffold.GlasmioPinnedPage
+import io.github.neoruaa.glasmio.scaffold.GlasmioNavigationScaffold
+import io.github.neoruaa.glasmio.scaffold.navigation.GlasmioNavHeaderMotion
 import io.github.neoruaa.glasmio.ui.GlasmioButton
 import io.github.neoruaa.glasmio.ui.GlasmioCascadingMenu
 import io.github.neoruaa.glasmio.ui.GlasmioCascadingMenuItem
@@ -53,6 +57,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -60,6 +65,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
@@ -83,6 +89,10 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalDensity
@@ -90,6 +100,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -97,20 +108,26 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertHeightIsEqualTo
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -128,21 +145,53 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.filters.SdkSuppress
-import com.kyant.backdrop.backdrops.emptyBackdrop
-import com.kyant.backdrop.backdrops.rememberCanvasBackdrop
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import com.kyant.backdrop.drawBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.emptyBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCanvasBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
+import io.github.neoruaa.glasmio.glass.render.drawBackdrop
 import com.kyant.shapes.Capsule
 import io.github.neoruaa.glasmio.glass.PressHighlightRenderer
 import io.github.neoruaa.glasmio.glass.InteractiveHighlight
 import com.ljyh.mei.ui.screen.main.library.component.LibraryCollectionRefresh
+import com.ljyh.mei.ui.component.MeiloXProgressIndicator
+import com.ljyh.mei.ui.component.MeiloXSwitch
+import com.ljyh.mei.ui.screen.setting.SettingsGroup
+import com.ljyh.mei.ui.screen.setting.SettingsSliderRow
+import com.ljyh.mei.ui.screen.setting.SettingsToggleRow
+import io.github.neoruaa.glasmio.ui.GlasmioListRow
+import io.github.neoruaa.glasmio.ui.GlasmioSlider
 import com.ljyh.mei.ui.screen.social.privateConversationItems
-import com.ljyh.mei.data.model.melox.MessageContact
-import com.ljyh.mei.data.model.melox.PrivateConversation
+import com.ljyh.mei.ui.screen.social.IosMessageBubble
+import com.ljyh.mei.ui.screen.social.MessageResourceCard
+import com.ljyh.mei.source.shared.SourceShareResource as ShareResource
+import com.ljyh.mei.data.model.melox.ShareResourceKind
+import com.ljyh.mei.data.model.melox.AccountDevice
+import com.ljyh.mei.data.model.melox.AccountAuthorization
+import com.ljyh.mei.source.shared.SourceMessageContact as MessageContact
+import com.ljyh.mei.ui.screen.account.accountDeviceRecordItems
+import com.ljyh.mei.ui.screen.account.AccountDevicesState
+import com.ljyh.mei.ui.screen.account.AccountDeviceTab
+import com.ljyh.mei.source.shared.SourcePrivateConversation as PrivateConversation
 import com.ljyh.mei.ui.theme.MusicTheme
+import com.ljyh.mei.R
+import com.ljyh.mei.source.update.SourcePluginUpdate
+import com.ljyh.mei.ui.component.SourcePluginUpdateAlert
+import com.ljyh.mei.ui.component.VersionUpdateAlert
+import com.ljyh.mei.utils.VersionUpdateResult
+import com.ljyh.mei.data.model.api.CommentSortType
+import com.ljyh.mei.ui.navigation.MeiRoute
+import com.ljyh.mei.ui.navigation.MeiloXPageEntry
+import com.ljyh.mei.ui.navigation.MeiloXPageHeaders
+import com.ljyh.mei.ui.navigation.MeiloXPinnedPage
+import com.ljyh.mei.ui.screen.comment.component.CommentSortAction
 import com.ljyh.mei.utils.color.ColorExtractionUtils
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.roundToInt
+import kotlin.math.sin
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -154,6 +203,71 @@ import org.junit.runner.RunWith
 class GlassControlsInteractionTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun updateAlertStaysOpenUntilAnActionIsSelected() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val cancel = instrumentation.targetContext.getString(R.string.cancel)
+        val result = mutableStateOf<VersionUpdateResult?>(
+            VersionUpdateResult.UpdateAvailable("2.0", "https://example.com"),
+        )
+        compose.setContent {
+            val backdrop = emptyBackdrop()
+            CompositionLocalProvider(LocalGlassBackdrop provides backdrop, LocalBlurBackdrop provides backdrop) {
+                VersionUpdateAlert(result.value) { result.value = null }
+            }
+        }
+
+        compose.onNodeWithText(cancel).assertIsDisplayed()
+        compose.onNode(isDialog()).performTouchInput { click(Offset(center.x, height * 0.12f)) }
+        compose.onNodeWithText(cancel).assertIsDisplayed()
+        instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        compose.onNodeWithText(cancel).assertIsDisplayed().performClick()
+        awaitUpdateAlertDismissal()
+    }
+
+    @Test fun pluginUpdateAlertKeepsActionsVisibleForLongAndCompletedLists() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val completed = SourcePluginUpdate("Automatic source", "3.0", "3.1", automaticallyUpdated = true)
+        val pending = List(24) { SourcePluginUpdate("Plugin $it", "1.0", "2.0", automaticallyUpdated = false) }
+        val updates = mutableStateOf<List<SourcePluginUpdate>?>(listOf(completed) + pending)
+        val view = context.getString(R.string.source_updates_view)
+        val later = context.getString(R.string.source_updates_later)
+        val done = context.getString(R.string.done)
+        var marketVisits = 0
+        compose.setContent {
+            val backdrop = emptyBackdrop()
+            CompositionLocalProvider(LocalGlassBackdrop provides backdrop, LocalBlurBackdrop provides backdrop) {
+                SourcePluginUpdateAlert(updates.value, onDismiss = { updates.value = null }, onOpenMarket = { marketVisits++ })
+            }
+        }
+
+        compose.onNodeWithText(pending.first().name).assertIsDisplayed()
+        compose.onAllNodes(hasText(context.getString(R.string.source_updates_available_version, "1.0", "2.0")))[0]
+            .assertIsDisplayed()
+        compose.onNodeWithText(view).assertIsDisplayed()
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText(completed.name))
+        compose.onNodeWithText(context.getString(R.string.source_updates_automatic_version, "3.1")).assertIsDisplayed()
+        compose.onNodeWithText(view).assertIsDisplayed().performClick()
+        awaitUpdateAlertDismissal()
+        compose.runOnIdle {
+            assertEquals(1, marketVisits)
+            updates.value = pending.take(1)
+        }
+
+        compose.onNodeWithText(later).assertIsDisplayed().performClick()
+        awaitUpdateAlertDismissal()
+        compose.runOnIdle { updates.value = listOf(completed) }
+        compose.onNodeWithText(context.getString(R.string.source_updates_installed)).assertIsDisplayed()
+        compose.onNodeWithText(later).assertDoesNotExist()
+        compose.onNodeWithText(view).assertDoesNotExist()
+        compose.onNodeWithText(done).assertIsDisplayed().performClick()
+        awaitUpdateAlertDismissal()
+        compose.runOnIdle { assertEquals(1, marketVisits) }
+    }
+
+    private fun awaitUpdateAlertDismissal() {
+        compose.waitUntil(5_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
+    }
+
     private val checked = mutableStateOf(false)
     private val enabled = mutableStateOf(true)
     private val revision = mutableStateOf(0)
@@ -162,12 +276,255 @@ class GlassControlsInteractionTest {
     private var parentClicks = 0
 
     @Test
+    fun loadingIndicatorShowsSpokesWithoutASymbolFont() {
+        compose.setContent {
+            Box(Modifier.background(Color.Black)) {
+                MeiloXProgressIndicator(color = Color.White)
+            }
+        }
+        val indicator = compose.onNode(SemanticsMatcher.expectValue(
+            SemanticsProperties.ProgressBarRangeInfo, ProgressBarRangeInfo.Indeterminate,
+        ))
+        indicator.assertWidthIsEqualTo(40.dp).assertHeightIsEqualTo(40.dp)
+        val image = indicator.captureToImage().toPixelMap()
+        fun isLit(angle: Double): Boolean {
+            val x = (image.width * (0.5 + 0.31 * cos(angle))).roundToInt()
+            val y = (image.height * (0.5 + 0.31 * sin(angle))).roundToInt()
+            val color = image[x, y]
+            return color.alpha * color.red > 0.04f
+        }
+        // One of the eight spokes is fully faded at every step of the rotation.
+        val angles = (0 until 8).map { it * PI / 4 }
+        assertEquals(7, angles.count(::isLit))
+        assertTrue(angles.none { isLit(it + PI / 8) })
+    }
+
+    @Test
+    fun appSwitchesFollowTheActiveAccentAndRetainExplicitTints() {
+        val accent = mutableStateOf(Color.Red)
+        compose.setContent {
+            MaterialTheme {
+                CompositionLocalProvider(
+                    LocalGlassColors provides defaultGlassColors(isDark = false, accent = accent.value),
+                    LocalGlassAppearance provides GlassAppearance(reduceTransparency = true),
+                ) {
+                    Column(Modifier.background(Color.White).padding(16.dp)) {
+                        MeiloXSwitch(true, {}, Modifier.testTag("accentSwitch"), backdrop = emptyBackdrop())
+                        Spacer(Modifier.height(16.dp))
+                        MeiloXSwitch(true, {}, Modifier.testTag("customSwitch"), backdrop = emptyBackdrop(), onTintColor = Color.Magenta)
+                    }
+                }
+            }
+        }
+        fun assertTrackColor(tag: String, expected: Color) {
+            val image = compose.onNodeWithTag(tag).captureToImage().toPixelMap()
+            val actual = image[image.width / 8, image.height / 2]
+            assertEquals(expected.red, actual.red, 0.02f)
+            assertEquals(expected.green, actual.green, 0.02f)
+            assertEquals(expected.blue, actual.blue, 0.02f)
+        }
+        compose.waitForIdle()
+        assertTrackColor("accentSwitch", Color.Red)
+        assertTrackColor("customSwitch", Color.Magenta)
+        compose.runOnIdle { accent.value = Color.Blue }
+        compose.waitForIdle()
+        assertTrackColor("accentSwitch", Color.Blue)
+        assertTrackColor("customSwitch", Color.Magenta)
+    }
+
+    @Test
+    fun appSettingsGroupsSuppressFirstSeparatorsAndRetainInternalBoundaries() {
+        val showFirst = mutableStateOf(true)
+        compose.setContent {
+            MaterialTheme {
+                CompositionLocalProvider(
+                    LocalGlassColors provides defaultGlassColors(isDark = false).copy(
+                        elevatedBackground = Color.White,
+                        separator = Color.Red,
+                    ),
+                ) {
+                    Column(Modifier.width(240.dp).background(Color.Black)) {
+                        SettingsGroup("Main") {
+                            if (showFirst.value) {
+                                GlasmioListRow("First", modifier = Modifier.testTag("settingsFirst"))
+                            }
+                            GlasmioListRow("Second", modifier = Modifier.testTag("settingsSecond"))
+                        }
+                        Text("Footer", Modifier.testTag("settingsFooter"))
+                        SettingsGroup("Another group") {
+                            GlasmioListRow("Third", subtitle = "Description", modifier = Modifier.testTag("nextGroupFirst"))
+                        }
+                    }
+                }
+            }
+        }
+        fun assertTopSeparator(tag: String, visible: Boolean) {
+            val image = compose.onNodeWithTag(tag).captureToImage().toPixelMap()
+            val actual = image[image.width / 2, 0]
+            assertTrue("The $tag top edge retains its row background", actual.red > 0.95f)
+            val separatorVisible = actual.green < 0.95f && actual.blue < 0.95f
+            assertEquals("Only an internal row boundary has a separator: $tag", visible, separatorVisible)
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag("settingsFirst").assertHeightIsEqualTo(52.dp)
+        compose.onNodeWithTag("settingsSecond").assertHeightIsEqualTo(52.dp)
+        compose.onNodeWithTag("nextGroupFirst").assertHeightIsAtLeast(68.dp)
+        assertTopSeparator("settingsFirst", false)
+        assertTopSeparator("settingsSecond", true)
+        assertTopSeparator("nextGroupFirst", false)
+        compose.onNodeWithTag("settingsFooter").assertIsDisplayed()
+        compose.runOnIdle { showFirst.value = false }
+        compose.waitForIdle()
+        assertTopSeparator("settingsSecond", false)
+        assertTopSeparator("nextGroupFirst", false)
+        compose.onNodeWithTag("settingsFooter").assertIsDisplayed()
+    }
+
+    @Test
+    fun appSettingsKeepSwitchInputLocalAndPlaceSlidersBelowTheRowHeader() {
+        val density = Density(2.625f, fontScale = 1f)
+        var switchClicks = 0
+        compose.setContent {
+            MaterialTheme {
+                CompositionLocalProvider(LocalDensity provides density) {
+                    Box(Modifier.width(220.dp)) {
+                        SettingsGroup("Options") {
+                            SettingsToggleRow(
+                                "Enable", "gearshape", true, { switchClicks++ },
+                                modifier = Modifier.testTag("compactSwitch"),
+                            )
+                            SettingsToggleRow(
+                                title = "A long preference label that wraps on narrow screens",
+                                symbol = "gearshape",
+                                checked = true,
+                                onCheckedChange = {},
+                                modifier = Modifier.testTag("wrappingSwitch"),
+                            )
+                            SettingsSliderRow(
+                                title = "Spacing", symbol = "arrow.up", valueLabel = "4 dp",
+                                description = "Fine tune spacing",
+                                modifier = Modifier.testTag("sliderPreference"),
+                            ) {
+                                GlasmioSlider(.4f, {}, Modifier.testTag("optionSlider"))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        fun bounds(tag: String) = compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot
+
+        val rowHeight = with(density) { 52.dp.roundToPx() }.toFloat()
+        assertEquals(rowHeight, bounds("compactSwitch").height, 0.1f)
+        assertTrue(bounds("wrappingSwitch").height > rowHeight)
+        compose.onNodeWithTag("compactSwitch").performTouchInput {
+            click(Offset(width * .32f, center.y))
+            click(Offset(width * .53f, height * .2f))
+        }
+        compose.runOnIdle { assertEquals(0, switchClicks) }
+        compose.onNodeWithContentDescription("Enable").performClick()
+        compose.runOnIdle { assertEquals(1, switchClicks) }
+        val row = bounds("sliderPreference")
+        val slider = bounds("optionSlider")
+        val description = compose.onNodeWithText("Fine tune spacing").fetchSemanticsNode().boundsInRoot
+        val value = compose.onNodeWithText("4 dp").fetchSemanticsNode().boundsInRoot
+        val inset = with(density) { 20.dp.roundToPx() }.toFloat()
+        val leadingSpace = with(density) { 24.dp.roundToPx() + 16.dp.roundToPx() }
+        val bottomInset = with(density) { 12.dp.roundToPx() }.toFloat()
+        assertEquals(inset + leadingSpace, description.left - row.left, 0.1f)
+        assertEquals(inset, slider.left - row.left, 0.1f)
+        assertEquals(inset, row.right - slider.right, 0.1f)
+        assertEquals(inset, row.right - value.right, 0.1f)
+        assertEquals(description.bottom, slider.top, 0.1f)
+        assertEquals(bottomInset, row.bottom - slider.bottom, 0.1f)
+        assertTrue(row.height > rowHeight)
+    }
+
+    @Test
+    fun accountDeviceGroupsKeepDestructiveActionsScopedAndBorderless() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val removeDescription = context.getString(R.string.account_remove_device)
+        val revokeDescription = context.getString(R.string.account_revoke_authorization)
+        val current = AccountDevice("current", "Current phone", "Singapore", 0, true, "Android")
+        val other = AccountDevice("other", "Other phone", "Tokyo", 0, false, "Android")
+        val replacement = other.copy(key = "replacement", name = "Replacement phone")
+        val application = AccountAuthorization("music-client", "Music client", "Account access")
+        val records = mutableStateOf(AccountDevicesState(devices = listOf(current, other)))
+        val actionsEnabled = mutableStateOf(true)
+        val removed = mutableListOf<String>()
+        val revoked = mutableListOf<String>()
+        compose.setContent {
+            MusicTheme(seedColor = Color.Red, isDark = false) {
+                LazyColumn(
+                    modifier = Modifier.width(360.dp).height(320.dp).testTag("accountRecords"),
+                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(0.dp),
+                ) {
+                    accountDeviceRecordItems(
+                        state = records.value,
+                        enabled = actionsEnabled.value,
+                        onRemoveDevice = { removed += it.key },
+                        onRevokeAuthorization = { revoked += it.clientId },
+                    )
+                }
+            }
+        }
+        val firstTop = compose.onNodeWithText(current.name).getUnclippedBoundsInRoot().top.value
+        val secondTop = compose.onNodeWithText(other.name).getUnclippedBoundsInRoot().top.value
+        assertEquals("Grouped rows have no inter-card gap", 68f, secondTop - firstTop, .1f)
+        compose.onNodeWithText(context.getString(R.string.account_current_device)).assertIsDisplayed()
+        compose.onNodeWithContentDescription(removeDescription)
+            .assertWidthIsEqualTo(44.dp).assertHeightIsEqualTo(44.dp).performClick()
+        assertEquals(listOf(other.key), removed)
+        compose.runOnIdle { actionsEnabled.value = false }
+        compose.onNodeWithContentDescription(removeDescription).assertIsNotEnabled()
+        compose.runOnIdle {
+            actionsEnabled.value = true
+            records.value = records.value.copy(devices = listOf(current, replacement))
+        }
+        compose.onNodeWithContentDescription(removeDescription).performClick()
+        assertEquals(listOf(other.key, replacement.key), removed)
+        compose.runOnIdle {
+            records.value = records.value.copy(
+                tab = AccountDeviceTab.Authorizations, applications = listOf(application),
+            )
+        }
+        compose.onAllNodes(hasContentDescription(removeDescription)).assertCountEquals(0)
+        compose.onNodeWithContentDescription(revokeDescription)
+            .assertWidthIsEqualTo(44.dp).assertHeightIsEqualTo(44.dp).performClick()
+        assertEquals(listOf(application.clientId), revoked)
+        compose.runOnIdle { actionsEnabled.value = false }
+        compose.onNodeWithContentDescription(revokeDescription).assertIsNotEnabled()
+        compose.runOnIdle { records.value = records.value.copy(tab = AccountDeviceTab.History) }
+        compose.onNodeWithText(application.name).assertIsDisplayed()
+        compose.onAllNodes(hasContentDescription(revokeDescription)).assertCountEquals(0)
+        assertEquals(listOf(application.clientId), revoked)
+
+        val paginated = List(90) { index ->
+            AccountAuthorization("client-$index", "Client $index", "Authorization $index")
+        }
+        compose.runOnIdle {
+            actionsEnabled.value = true
+            records.value = records.value.copy(tab = AccountDeviceTab.Authorizations, applications = paginated)
+        }
+        compose.onAllNodes(hasText(paginated.last().name)).assertCountEquals(0)
+        compose.onNodeWithTag("accountRecords").performScrollToNode(hasText(paginated.last().name))
+        compose.onNodeWithText(paginated.last().name).assertIsDisplayed()
+        compose.runOnIdle { records.value = records.value.copy(tab = AccountDeviceTab.History) }
+        compose.onNodeWithTag("accountRecords").performScrollToNode(hasText(paginated.first().name))
+        compose.onAllNodes(hasText(paginated.last().name)).assertCountEquals(0)
+        compose.onNodeWithTag("accountRecords").performScrollToNode(hasText(paginated.last().name))
+        compose.onNodeWithText(paginated.last().name).assertIsDisplayed()
+        compose.onAllNodes(hasContentDescription(revokeDescription)).assertCountEquals(0)
+        assertEquals(listOf(application.clientId), revoked)
+    }
+
+    @Test
     fun privateConversationsRemainTouchableAfterScrollingToOldMessages() {
-        val currentUser = MessageContact(100, "Current user", null, null, null)
+        val currentUser = MessageContact("test.messages", "100", "Current user", null, null, null)
         val conversations = List(50) { index ->
-            val contact = MessageContact(1_000L + index, "Contact $index", null, null, null)
+            val contact = MessageContact("test.messages", "user/${1000 + index}", "Contact $index", null, null, null)
             PrivateConversation(
-                id = "conversation-$index",
+                providerId = "test.messages", id = "conversation-$index",
                 fromUser = if (index % 2 == 0) contact else currentUser,
                 toUser = if (index % 2 == 0) currentUser else contact,
                 lastMessageTime = 1_700_000_000_000L - index * 86_400_000L,
@@ -175,7 +532,7 @@ class GlassControlsInteractionTest {
                 unreadCount = if (index == 0) 3 else 0,
             )
         }
-        val openedUsers = mutableListOf<Long>()
+        val openedUsers = mutableListOf<String>()
         compose.setContent {
             MusicTheme(seedColor = Color.Red, isDark = false) {
                 Box(Modifier.width(360.dp).height(600.dp)) {
@@ -193,9 +550,181 @@ class GlassControlsInteractionTest {
         for (index in listOf(0, 24, 49, 0)) {
             compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Contact $index"))
             compose.onNodeWithText("Contact $index").assertIsDisplayed().performTouchInput { click() }
-            compose.runOnIdle { assertEquals(1_000L + index, openedUsers.lastOrNull()) }
+            compose.runOnIdle { assertEquals("user/${1000 + index}", openedUsers.lastOrNull()) }
         }
-        compose.runOnIdle { assertEquals(listOf(1_000L, 1_024L, 1_049L, 1_000L), openedUsers) }
+        compose.runOnIdle { assertEquals(listOf("user/1000", "user/1024", "user/1049", "user/1000"), openedUsers) }
+    }
+
+    @Test fun messageBubbleSurfaceInheritsHostContentColorsAndClipsArbitraryContent() {
+        var inherited = Color.Unspecified
+        var glassInherited: Color? = null
+        compose.setContent {
+            MusicTheme(seedColor = Color.Red, isDark = false) {
+                CompositionLocalProvider(LocalDensity provides Density(1f), LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    io.github.neoruaa.glasmio.ui.GlasmioMessageBubble(
+                        outgoing = true,
+                        color = Color.Blue,
+                        contentColor = Color.Yellow,
+                        contentPadding = PaddingValues(0.dp),
+                        modifier = Modifier.size(160.dp, 100.dp).testTag("balloon"),
+                    ) {
+                        inherited = androidx.compose.material3.LocalContentColor.current
+                        glassInherited = io.github.neoruaa.glasmio.core.LocalGlassContentColor.current
+                        Box(Modifier.size(160.dp, 100.dp).background(Color.Magenta))
+                    }
+                }
+            }
+        }
+        compose.runOnIdle {
+            assertEquals(Color.Yellow, inherited)
+            assertEquals(Color.Yellow, glassInherited)
+        }
+        val image = compose.onNodeWithTag("balloon").captureToImage()
+        assertEquals(160, image.width)
+        assertEquals(100, image.height)
+        val pixels = image.toPixelMap()
+        assertEquals(Color.Magenta, pixels[80, 50])
+        assertTrue("A child cannot paint across the rounded outline", pixels[0, 0] != Color.Magenta)
+    }
+
+
+    @Test
+    fun messageContextMenuLiftsOnlyTheBubbleAboveAFullScreenScrim() {
+        val scenario = mutableStateOf(Triple(false, false, LayoutDirection.Ltr))
+        val sourceOffset = mutableStateOf(0.dp)
+        val backdropColor = Color(0xFFFFC107)
+        var density = 1f
+        var copies = 0
+        var resourceClicks = 0
+        val resource = ShareResource(com.ljyh.mei.source.api.TrackRef("test.messages", "opaque/song/1"), ShareResourceKind.Song, "Shared resource", "Fixture artist", null)
+        val copyTitle = InstrumentationRegistry.getInstrumentation().targetContext
+            .getString(R.string.message_copy_content)
+        compose.setContent {
+            val (outgoing, dark, layoutDirection) = scenario.value
+            MusicTheme(seedColor = Color.Red, isDark = dark) {
+                density = LocalDensity.current.density
+                val backdrop = rememberCanvasBackdrop { drawRect(backdropColor) }
+                CompositionLocalProvider(
+                    LocalLayoutDirection provides layoutDirection,
+                    LocalGlassAppearance provides GlassAppearance(reduceTransparency = true),
+                    LocalGlassBackdrop provides backdrop,
+                    LocalBlurBackdrop provides backdrop,
+                ) {
+                    Box(Modifier.fillMaxSize().background(backdropColor).testTag("messageContextScene")) {
+                        // These siblings represent the shared toolbar and player outside the page.
+                        Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(64.dp).background(Color.Green))
+                        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(64.dp).background(Color.Cyan))
+                        key(outgoing, dark, layoutDirection) {
+                            IosMessageBubble(
+                                outgoing = outgoing,
+                                modifier = Modifier.align(Alignment.Center).fillMaxWidth().padding(horizontal = 24.dp)
+                                    .offset(y = sourceOffset.value).testTag("messageContextSource"),
+                                onCopy = { copies++ },
+                            ) { openMenu ->
+                                Text("Retained message")
+                                // Resource artwork also owns a clipping RenderNode.
+                                Box(Modifier.size(20.dp).clip(CircleShape).background(Color.Magenta))
+                                MessageResourceCard(resource, outgoing, onLongClick = openMenu) { resourceClicks++ }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val scenarios = listOf(false to false, true to false, false to true, true to true).flatMap { (outgoing, dark) ->
+            listOf(LayoutDirection.Ltr, LayoutDirection.Rtl).map { Triple(outgoing, dark, it) }
+        }
+        scenarios.forEachIndexed { index, state ->
+            compose.runOnIdle { scenario.value = state }
+            val scene = compose.onNodeWithTag("messageContextScene")
+            val sceneBounds = scene.fetchSemanticsNode().boundsInRoot
+            val message = compose.onNodeWithText("Shared resource")
+            val scrim = compose.onNodeWithTag("messageContextScrim")
+            // Capture while still held, when a default clickable indication would otherwise
+            // be retained as a rectangular patch in the lifted message display list.
+            message.performTouchInput {
+                down(center)
+                repeat(40) { moveTo(center, delayMillis = 16L) }
+            }
+            try {
+                compose.onNodeWithText(copyTitle).assertIsDisplayed()
+                val scrimBounds = scrim.fetchSemanticsNode().boundsInRoot
+                assertTrue("The modal scrim covers the shared toolbar and player", scrimBounds.width >= sceneBounds.width)
+                assertTrue("The modal scrim covers the full page", scrimBounds.height >= sceneBounds.height)
+                val previewNode = compose.onNodeWithTag("messageContextPreview")
+                val preview = previewNode.captureToImage().toPixelMap()
+                var retainedContentPixels = 0
+                for (y in 0 until preview.height) for (x in 0 until preview.width) {
+                    val color = preview[x, y]
+                    if (color.red > 0.95f && color.blue > 0.95f && color.green < 0.05f) retainedContentPixels++
+                }
+                val stateLabel = "outgoing=${state.first}, dark=${state.second}, direction=${state.third}, preview=${preview.width}x${preview.height}"
+                assertTrue("The lifted bubble keeps its actual foreground above the scrim ($stateLabel)", retainedContentPixels > 100)
+                // Derive pixels from the actual drawing coordinates, including the logical
+                // start/end scale pivot. A semantic crop need not start at that visual origin.
+                var tailPoint = Offset.Zero
+                var cornerPoint = Offset.Zero
+                val coordinates = previewNode.fetchSemanticsNode().layoutInfo.coordinates
+                compose.runOnIdle {
+                    // Native bubbles integrate the tail into the bottom edge. Probe the
+                    // opposite lower corner instead of assuming a blank strip below the body.
+                    val tailOnRight = state.first == (state.third == LayoutDirection.Ltr)
+                    tailPoint = coordinates.localToRoot(
+                        Offset(
+                            if (tailOnRight) 2f * density else coordinates.size.width - 2f * density,
+                            coordinates.size.height - 2f * density,
+                        ),
+                    )
+                    cornerPoint = coordinates.localToRoot(Offset(2f * density, 2f * density))
+                }
+                val popup = compose.onNode(isPopup())
+                val popupBounds = popup.fetchSemanticsNode().boundsInRoot
+                val popupImage = popup.captureToImage()
+                val popupPixels = popupImage.toPixelMap()
+                fun sample(point: Offset): Color {
+                    val x = (point.x - popupBounds.left).roundToInt()
+                    val y = (point.y - popupBounds.top).roundToInt()
+                    assertTrue("The bubble probe stays inside the popup: $point, $popupBounds",
+                        x in 0 until popupPixels.width && y in 0 until popupPixels.height)
+                    return popupPixels[x, y]
+                }
+                val tailGap = sample(tailPoint)
+                val corner = sample(cornerPoint)
+                val diagnostics = "$stateLabel, tail[$tailPoint]=${tailGap.toArgb().toUInt().toString(16)}, " +
+                    "corner[$cornerPoint]=${corner.toArgb().toUInt().toString(16)}, popup=$popupBounds"
+                fun showsAmberBackdrop(color: Color) = color.red > color.blue + 0.18f && color.green > color.blue + 0.08f
+                if (!showsAmberBackdrop(tailGap) || !showsAmberBackdrop(corner)) {
+                    val context = InstrumentationRegistry.getInstrumentation().targetContext
+                    java.io.File(context.getExternalFilesDir(null), "message-context-${state.first}-${state.second}-${state.third}.png")
+                        .outputStream().use { popupImage.asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+                }
+                assertTrue("The preview keeps its transparent lower corner ($diagnostics)", showsAmberBackdrop(tailGap))
+                assertTrue("The preview keeps its transparent rounded corner ($diagnostics)", showsAmberBackdrop(corner))
+            } finally {
+                message.performTouchInput { up() }
+            }
+            compose.runOnIdle { assertEquals("Long press must not open the shared resource", index, resourceClicks) }
+            if (index != scenarios.lastIndex) {
+                scrim.performTouchInput { click(Offset(8f, 8f)) }
+            } else {
+                compose.onNodeWithText(copyTitle).performClick()
+            }
+            compose.waitUntil { compose.onAllNodes(isPopup()).fetchSemanticsNodes().isEmpty() }
+            compose.onNodeWithText("Retained message").assertIsDisplayed()
+            compose.onNodeWithText("Shared resource").performClick()
+            compose.runOnIdle { assertEquals("A normal tap still opens the shared resource", index + 1, resourceClicks) }
+        }
+        // Match a conversation auto-scrolling when a new message arrives while the menu is open.
+        compose.onNodeWithText("Retained message").performTouchInput { longClick() }
+        compose.onNodeWithText(copyTitle).assertIsDisplayed()
+        compose.runOnIdle { sourceOffset.value = 32.dp }
+        compose.waitUntil { compose.onAllNodes(isPopup()).fetchSemanticsNodes().isEmpty() }
+        compose.onNodeWithText("Retained message").assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals(1, copies)
+            assertEquals(scenarios.size, resourceClicks)
+        }
     }
 
     @Test
@@ -814,6 +1343,60 @@ class GlassControlsInteractionTest {
         } finally {
             compose.mainClock.autoAdvance = true
         }
+    }
+
+    @Test
+    fun commentSortMenuOpensFromItsSharedToolbarAnchorAndRetargetsSelection() {
+        val sort = mutableStateOf(CommentSortType.RECOMMEND)
+        val selections = mutableListOf<CommentSortType>()
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        fun label(resource: Int) = context.getString(resource)
+        compose.setContent {
+            GlasmioTheme {
+                GlasmioBackdropHost(
+                    modifier = Modifier.fillMaxSize(),
+                    sampledContent = { Box(Modifier.fillMaxSize().background(Color.White)) },
+                    overlayContent = {
+                        val route = remember { MeiRoute("comment-sort-regression") }
+                        val headers = remember { MeiloXPageHeaders() }
+                        val motion = remember { GlasmioNavHeaderMotion(route.route) }
+                        GlasmioNavigationScaffold(motion, header = { headers.entry(it).spec }) {
+                            MeiloXPageEntry(route, headers) {
+                                val action = CommentSortAction(sort.value) {
+                                    selections += it
+                                    sort.value = it
+                                }
+                                MeiloXPinnedPage(title = "Comments", actions = { listOf(action) }) { padding ->
+                                    Text("Read-only comment fixture", Modifier.padding(padding))
+                                }
+                            }
+                        }
+                    },
+                )
+            }
+        }
+
+        fun openFrom(resource: Int) {
+            compose.onNode(hasContentDescription(label(resource)) and hasClickAction()).performClick()
+            compose.onAllNodes(isPopup()).assertCountEquals(1)
+            for (option in listOf(R.string.comment_sort_recommended, R.string.comment_sort_hot, R.string.comment_sort_latest)) {
+                compose.onNode(hasText(label(option)) and hasAnyAncestor(isPopup())).assertIsDisplayed()
+            }
+        }
+        fun select(resource: Int) {
+            compose.onNode(hasText(label(resource)) and hasAnyAncestor(isPopup())).performClick()
+            compose.waitUntil(10_000) {
+                compose.onAllNodes(isPopup()).fetchSemanticsNodes().isEmpty()
+            }
+            compose.onNodeWithContentDescription(label(resource)).assertIsDisplayed()
+        }
+
+        openFrom(R.string.comment_sort_recommended)
+        select(R.string.comment_sort_hot)
+        compose.runOnIdle { assertEquals(listOf(CommentSortType.HOT), selections) }
+        openFrom(R.string.comment_sort_hot)
+        select(R.string.comment_sort_latest)
+        compose.runOnIdle { assertEquals(listOf(CommentSortType.HOT, CommentSortType.TIME), selections) }
     }
 
     @Test

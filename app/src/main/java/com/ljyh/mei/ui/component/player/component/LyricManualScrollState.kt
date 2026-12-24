@@ -3,6 +3,11 @@ package com.ljyh.mei.ui.component.player.component
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+
+private const val LyricFollowDelayMillis = 3_000L
 
 internal class LyricManualScrollState {
     var isBrowsing by mutableStateOf(false)
@@ -11,46 +16,60 @@ internal class LyricManualScrollState {
         private set
     var returnToPlaybackPending = false
         private set
-    private var lastInteractionMs = 0L
+    var lineSelectionPending = false
+        private set
+    private val followRequest = MutableStateFlow<Any?>(null)
 
-    fun onDragStarted(nowMs: Long) {
+    fun onDragStarted() {
+        followRequest.value = null
         isDragging = true
-        onUserScroll(nowMs)
+        onUserScroll()
     }
 
-    fun onUserScroll(nowMs: Long) {
-        lastInteractionMs = nowMs
+    fun onUserScroll() {
         isBrowsing = true
         returnToPlaybackPending = true
+        lineSelectionPending = false
+        if (!isDragging) followRequest.value = Any()
     }
 
-    fun onDragStopped(nowMs: Long) {
+    fun onDragStopped() {
+        if (!isDragging) return
         isDragging = false
-        onUserScroll(nowMs)
+        onUserScroll()
     }
 
-    fun resumeIfIdle(nowMs: Long, isScrollInProgress: Boolean) {
-        // Wait for both the last gesture's grace period and any remaining fling.
-        if (isBrowsing && !isDragging && !isScrollInProgress &&
-            nowMs - lastInteractionMs >= 5_000L
-        ) {
-            isBrowsing = false
+    suspend fun followAfterManualScroll() {
+        followRequest.collectLatest { request ->
+            if (request == null) return@collectLatest
+            delay(LyricFollowDelayMillis)
+            if (!isDragging && followRequest.value === request) {
+                isBrowsing = false
+                followRequest.value = null
+            }
         }
     }
 
     fun onLineSelected() {
+        followRequest.value = null
         isBrowsing = false
         returnToPlaybackPending = true
+        lineSelectionPending = true
     }
 
     fun onHidden() {
+        followRequest.value = null
         isBrowsing = false
         isDragging = false
         returnToPlaybackPending = true
+        lineSelectionPending = false
     }
 
     fun onPlaybackPositioned() {
         // A new drag may start while the previous scroll's child coroutine finishes.
-        if (!isBrowsing) returnToPlaybackPending = false
+        if (!isBrowsing) {
+            returnToPlaybackPending = false
+            lineSelectionPending = false
+        }
     }
 }

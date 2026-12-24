@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -40,12 +39,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.ljyh.mei.R
-import com.ljyh.mei.data.model.weapi.CommentX
-import com.ljyh.mei.data.model.weapi.FComment
+import com.ljyh.mei.source.shared.OnlineComment as CommentX
+import com.ljyh.mei.source.shared.OnlineComment as FComment
 import com.ljyh.mei.data.network.Resource
 import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.core.LocalGlassColors
 import io.github.neoruaa.glasmio.icons.SfIcon
+import com.ljyh.mei.ui.component.MeiloXProgressIndicator
 import com.ljyh.mei.ui.screen.comment.CommentLikeState
 import com.ljyh.mei.ui.screen.comment.CommentReplyTarget
 import java.text.NumberFormat
@@ -55,16 +55,16 @@ fun CommentItem(
     comment: CommentX,
     isExpanded: Boolean,
     floorComments: Resource<List<FComment>>,
-    likes: Map<Long, CommentLikeState>,
-    pendingLikes: Set<Long>,
-    onToggleFloor: (Long, Int) -> Unit,
+    likes: Map<String, CommentLikeState>,
+    pendingLikes: Set<String>,
+    onToggleFloor: (String, Int) -> Unit,
     onRetryFloor: () -> Unit,
     onReply: (CommentReplyTarget) -> Unit,
-    onLike: (Long, Boolean, Int) -> Unit,
+    onLike: (String, Boolean, Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalGlassColors.current
-    val floorCount = comment.showFloorComment?.replyCount ?: comment.replyCount
+    val floorCount = comment.replyCount
     Column(modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, top = 16.dp, end = 20.dp)) {
             AsyncImage(
@@ -77,11 +77,7 @@ fun CommentItem(
             Column(Modifier.weight(1f)) {
                 CommentIdentity(comment.user.nickname, comment.timeStr)
                 Spacer(Modifier.height(6.dp))
-                Text(
-                    comment.content,
-                    style = IosTypography.subheadline.copy(fontSize = 15.sp, lineHeight = 22.sp),
-                    color = colors.content,
-                )
+                CommentBody(comment, IosTypography.subheadline.copy(fontSize = 15.sp, lineHeight = 22.sp))
                 CommentActions(
                     state = likes[comment.commentId] ?: CommentLikeState(comment.liked, comment.likedCount),
                     isPending = comment.commentId in pendingLikes,
@@ -103,9 +99,9 @@ fun CommentItem(
                     },
             ) {
                 when (floorComments) {
-                    Resource.Loading -> CircularProgressIndicator(
-                        modifier = Modifier.padding(16.dp).size(16.dp),
-                        strokeWidth = 1.5.dp,
+                    Resource.Loading -> MeiloXProgressIndicator(
+                        modifier = Modifier.padding(16.dp),
+                        size = 16.dp,
                         color = colors.secondaryContent,
                     )
                     is Resource.Success -> floorComments.data.forEach { floor ->
@@ -189,7 +185,7 @@ internal fun CommentActions(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (isPending) {
-                CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 1.5.dp, color = colors.secondaryContent)
+                MeiloXProgressIndicator(size = 15.dp, color = colors.secondaryContent)
             } else {
                 SfIcon(
                     if (state.liked) "heart.fill" else "heart",

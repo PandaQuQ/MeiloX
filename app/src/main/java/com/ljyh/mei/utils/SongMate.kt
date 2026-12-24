@@ -60,7 +60,8 @@ object SongMate {
         album: String,
         coverBytes: ByteArray?,
         filePath: String,
-        lyric: String? = null
+        lyric: String? = null,
+        albumArtist: String? = null,
     ) {
         try {
             val file = File(filePath)
@@ -79,7 +80,11 @@ object SongMate {
             tag.setField(FieldKey.TITLE, title)
             tag.setField(FieldKey.ARTIST, artist)
             tag.setField(FieldKey.ALBUM, album)
-            tag.setField(FieldKey.ALBUM_ARTIST, artist)
+            if (!albumArtist.isNullOrBlank()) {
+                tag.setField(FieldKey.ALBUM_ARTIST, albumArtist)
+            } else if (tag.getFirst(FieldKey.ALBUM_ARTIST).isNullOrBlank()) {
+                tag.setField(FieldKey.ALBUM_ARTIST, artist)
+            }
 
             if (!lyric.isNullOrBlank()) {
                 try {

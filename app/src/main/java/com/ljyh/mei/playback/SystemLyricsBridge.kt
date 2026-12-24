@@ -10,10 +10,12 @@ import com.ljyh.mei.constants.LyricTranslationEnabledKey
 import com.ljyh.mei.constants.SystemLyricsEnabledKey
 import com.ljyh.mei.constants.BluetoothLyricsEnabledKey
 import com.ljyh.mei.data.model.MediaMetadata
+import com.ljyh.mei.data.model.mediaId
 import com.ljyh.mei.data.model.metadata
 import com.ljyh.mei.ui.model.LyricData
 import com.ljyh.mei.utils.dataStore
 import com.ljyh.mei.utils.lyric.LyricManager
+import com.ljyh.mei.utils.lyric.lyricStorageKey
 import io.github.proify.lyricon.provider.LyriconFactory
 import io.github.proify.lyricon.provider.LyriconProvider
 import io.github.proify.lyricon.provider.service.addConnectionListener
@@ -111,6 +113,7 @@ internal class SystemLyricsBridge(
         }
         if (events.containsAny(
                 Player.EVENT_MEDIA_ITEM_TRANSITION,
+                Player.EVENT_TIMELINE_CHANGED,
                 Player.EVENT_POSITION_DISCONTINUITY,
                 Player.EVENT_IS_PLAYING_CHANGED,
                 Player.EVENT_PLAYBACK_STATE_CHANGED,
@@ -140,7 +143,7 @@ internal class SystemLyricsBridge(
     private fun syncTrack() {
         val current = player.currentMediaItem?.metadata
         if (current == metadata) return
-        if (current?.id != metadata?.id) generation++
+        if (current?.mediaId != metadata?.mediaId) generation++
         metadata = current
         publishedLyrics = null
         colorOsPublisher.setLyrics(null, null)
@@ -161,16 +164,18 @@ internal class SystemLyricsBridge(
             syncPlayback()
             return
         }
-        if (player.currentMediaItem?.mediaId != current.id.toString()) return
-        if (lyricManager.songId != current.id.toString()) return
+        if (player.currentMediaItem?.mediaId != current.mediaId) return
+        if (lyricManager.songId != current.lyricStorageKey()) return
         val data = lyricManager.lyricData.value
         if (!force && publishedLyrics === data) return
         publishedLyrics = data
         val song = current.toSystemLyricSong(data)
         superLyricPublisher.setSong(song, current.album.title, displayTranslation, displayRoma)
+        val lrc = song.toLineLrc()
         colorOsPublisher.setLyrics(
-            current.id.toString(),
-            song.toColorOsLyricInfo(context.packageName, generation),
+            current.mediaId,
+            song.toColorOsLyricInfo(context.packageName, generation, lrc),
+            lrc = lrc,
             hasTranslation = song.lyrics.orEmpty().any { !it.translation.isNullOrBlank() },
         )
         withProvider {
@@ -186,21 +191,21 @@ internal class SystemLyricsBridge(
     private fun syncBluetoothLyrics() {
         bluetoothLyricsJob?.cancel()
         bluetoothLyricsJob = null
-        val current = metadata
-        if (!bluetoothLyricsEnabled || current == null) {
+        val item = player.currentMediaItem
+        val current = item?.metadata
+        if (!bluetoothLyricsEnabled || item == null || current == null) {
             colorOsPublisher.setExternalLyrics(null, null)
             return
         }
-        val data = lyricManager.lyricData.value.takeIf { lyricManager.songId == current.id.toString() }
-        val song = current.toSystemLyricSong(data)
+        val data = lyricManager.lyricData.value.takeIf { lyricManager.songId == current.lyricStorageKey() }
+        val lines = current.toSystemLyricSong(data).lyrics.orEmpty()
         bluetoothLyricsJob = scope.launch {
-            while (isActive && player.currentMediaItem?.mediaId == song.id) {
+            while (isActive && player.currentMediaItem?.mediaId == item.mediaId) {
                 val position = player.currentPosition.coerceAtLeast(0L)
-                val lines = song.lyrics.orEmpty()
                 // Hold the latest started line through instrumental gaps and the outro.
                 val line = lines.lastOrNull { position >= it.begin }
                 // Only platform metadata changes; the app and sharing providers retain the song title.
-                colorOsPublisher.setExternalLyrics(song.id, line?.text)
+                colorOsPublisher.setExternalLyrics(item.mediaId, line?.text)
                 if (!player.isPlaying) break
                 val nextBoundary = lines.firstOrNull { it.begin > position }?.begin ?: break
                 val waitMs = ((nextBoundary - position) / player.playbackParameters.speed.toDouble()).toLong()

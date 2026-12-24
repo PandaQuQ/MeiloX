@@ -14,14 +14,18 @@ import androidx.compose.runtime.Composable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.LayerOutsets
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.util.UnstableApi
 import com.ljyh.mei.constants.PlayerHorizontalPadding
-import com.ljyh.mei.constants.PlayerStyle
-import com.ljyh.mei.constants.PlayerStyleKey
 import com.ljyh.mei.constants.ProgressBarStyle
 import com.ljyh.mei.constants.ProgressBarStyleKey
 import com.ljyh.mei.ui.component.player.component.applemusic.AppleMusicDimensions
+import com.ljyh.mei.ui.component.player.component.applemusic.AppleMusicProgressSlider
 import com.ljyh.mei.ui.component.player.component.applemusic.playerAdditiveBlend
 import com.ljyh.mei.playback.PlayerConnection
 import com.ljyh.mei.utils.rememberEnumPreference
@@ -41,29 +45,28 @@ fun PlayerControlsSection(
     onSleepTimerClick: () -> Unit,
     onAddToPlaylistClick: () -> Unit,
     onDownloadClick: () -> Unit,
+    onCommentClick: () -> Unit,
     onMoreClick: () -> Unit,
     isCompact: Boolean = false,
+    controlSpacing: Dp? = null,
     onProgressTrackTopChanged: ((Float) -> Unit)? = null,
     onQualityMenuVisibilityChanged: (Boolean) -> Unit = {},
+    viewportBounds: Rect? = null,
 ) {
-    // 紧凑模式下间距减半
-    val spacerHeight = if (isCompact) 8.dp else 24.dp
-
     val isFM = playerConnection.isFMMode.collectAsStateWithLifecycle()
-    val playerStyle = rememberEnumPreference(PlayerStyleKey, PlayerStyle.AppleMusic).value
+    val spacerHeight = controlSpacing ?: if (isCompact) 8.dp else AppleMusicDimensions.controlsGap
 
     Column(
         modifier = Modifier.fillMaxWidth()
     ) {
         PlayerProgressSection(position, duration, isPlaying, playerConnection, onProgressTrackTopChanged,
-            onQualityMenuVisibilityChanged)
+            onQualityMenuVisibilityChanged, viewportBounds = viewportBounds)
 
         Spacer(Modifier.height(spacerHeight))
 
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = if (playerStyle == PlayerStyle.AppleMusic) 0.dp else PlayerHorizontalPadding)
         ) {
             PlayerControls(
                 playerConnection = playerConnection,
@@ -87,6 +90,7 @@ fun PlayerControlsSection(
                 onSleepTimerClick = onSleepTimerClick,
                 onAddToPlaylistClick = onAddToPlaylistClick,
                 onDownloadClick = onDownloadClick,
+                onCommentClick = onCommentClick,
                 onMoreClick = onMoreClick
             )
             Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
@@ -98,15 +102,26 @@ fun PlayerControlsSection(
     }
 }
 
+private val ProgressAdditiveOutsets: Density.(Size) -> LayerOutsets = { size ->
+    // Keep the portrait blend while allowing the pressed rail and labels to grow.
+    val horizontalOutset = (size.width * 0.05f).toDp()
+    LayerOutsets(
+        left = horizontalOutset, right = horizontalOutset,
+        top = 8.dp, bottom = 8.dp,
+    )
+}
+
 @OptIn(UnstableApi::class)
 @Composable
-private fun PlayerProgressSection(
+internal fun PlayerProgressSection(
     position: () -> Long,
     duration: () -> Long,
     isPlaying: Boolean,
     playerConnection: PlayerConnection,
-    onProgressTrackTopChanged: ((Float) -> Unit)?,
-    onQualityMenuVisibilityChanged: (Boolean) -> Unit,
+    onProgressTrackTopChanged: ((Float) -> Unit)? = null,
+    onQualityMenuVisibilityChanged: (Boolean) -> Unit = {},
+    horizontalPadding: Dp? = null,
+    viewportBounds: Rect? = null,
 ) {
     // Read the ticking position here so only progress recomposes, leaving the
     // title, sheet and glass playback controls outside this update boundary.
@@ -116,20 +131,20 @@ private fun PlayerProgressSection(
     ).value
     val currentPosition = position()
     val currentDuration = duration()
-    val playerStyle = rememberEnumPreference(PlayerStyleKey, PlayerStyle.AppleMusic).value
-    val progressPadding = if (playerStyle == PlayerStyle.AppleMusic && progressBarStyle == ProgressBarStyle.LINEAR) {
+    val progressPadding = horizontalPadding ?: if (progressBarStyle == ProgressBarStyle.LINEAR) {
         AppleMusicDimensions.progressInset
     } else PlayerHorizontalPadding + 8.dp
     val modifier = Modifier
         .fillMaxWidth()
-        .playerAdditiveBlend()
+        .playerAdditiveLayer(layerOutsets = ProgressAdditiveOutsets)
         .padding(horizontal = progressPadding)
     val seek: (Long) -> Unit = { playerConnection.player.seekTo(it) }
     if (progressBarStyle == ProgressBarStyle.LINEAR) {
-        FluidProgressSlider(currentPosition, currentDuration, seek, modifier, onProgressTrackTopChanged,
-            onQualityMenuVisibilityChanged)
+        AppleMusicProgressSlider(currentPosition, currentDuration, seek, modifier, onProgressTrackTopChanged,
+            onQualityMenuVisibilityChanged, viewportBounds = viewportBounds)
     } else {
         PlayerProgressSlider(currentPosition, currentDuration, isPlaying, seek, modifier,
-            onQualityMenuVisibilityChanged)
+            onQualityMenuVisibilityChanged, edgeToEdgeTrack = horizontalPadding != null,
+            onTrackTopChanged = onProgressTrackTopChanged, viewportBounds = viewportBounds)
     }
 }

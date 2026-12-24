@@ -455,15 +455,15 @@ object QRCUtils {
     private fun funcDes(buff: ByteArray, key: ByteArray, length: Int): ByteArray {
         val schedule = Array(16) { LongArray(6) }
         desKeySetup(key, schedule, DESMode.DES_ENCRYPT)
-        var output = ByteArray(0) // Initialize as empty array
+        val paddedLength = ((length + 7) / 8) * 8
+        val output = ByteArray(paddedLength)
+        val block = ByteArray(8)
         for (i in 0 until length step 8) {
-            val block = buff.copyOfRange(i, minOf(i + 8, length)) // Handle partial blocks
-            val paddedBlock = if (block.size < 8) {
-                block.copyOf(8)  // Pad with zeros if necessary
-            } else {
-                block
-            }
-            output += desCrypt(paddedBlock, schedule)
+            val copyLen = minOf(8, length - i)
+            System.arraycopy(buff, i, block, 0, copyLen)
+            if (copyLen < 8) block.fill(0, copyLen, 8)
+            val encrypted = desCrypt(block, schedule)
+            System.arraycopy(encrypted, 0, output, i, 8)
         }
         return output
     }
@@ -471,15 +471,15 @@ object QRCUtils {
     private fun funcDdes(buff: ByteArray, key: ByteArray, length: Int): ByteArray {
         val schedule = Array(16) { LongArray(6) }
         desKeySetup(key, schedule, DESMode.DES_DECRYPT)
-        var output = ByteArray(0) // Initialize as empty array
+        val paddedLength = ((length + 7) / 8) * 8
+        val output = ByteArray(paddedLength)
+        val block = ByteArray(8)
         for (i in 0 until length step 8) {
-            val block = buff.copyOfRange(i, minOf(i + 8, length)) // Handle partial blocks
-            val paddedBlock = if (block.size < 8) {
-                block.copyOf(8) // Pad with zeros if necessary
-            } else {
-                block
-            }
-            output += desCrypt(paddedBlock, schedule)
+            val copyLen = minOf(8, length - i)
+            System.arraycopy(buff, i, block, 0, copyLen)
+            if (copyLen < 8) block.fill(0, copyLen, 8)
+            val decrypted = desCrypt(block, schedule)
+            System.arraycopy(decrypted, 0, output, i, 8)
         }
         return output
     }
@@ -498,7 +498,17 @@ object QRCUtils {
     }
 
     private fun decompressZlib(data: ByteArray): ByteArray {
-        return InflaterInputStream(ByteArrayInputStream(data)).readBytes()
+        return InflaterInputStream(ByteArrayInputStream(data)).use { stream ->
+            val output = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(8192)
+            while (true) {
+                val read = stream.read(buffer)
+                if (read < 0) break
+                require(output.size() + read <= 1024 * 1024) { "QRC lyric exceeds size limit" }
+                output.write(buffer, 0, read)
+            }
+            output.toByteArray()
+        }
     }
 
     fun byteArrayToHex(bytes: ByteArray): String {

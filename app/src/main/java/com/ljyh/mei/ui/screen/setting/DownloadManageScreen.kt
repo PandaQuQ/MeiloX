@@ -1,5 +1,7 @@
 package com.ljyh.mei.ui.screen.setting
 
+import com.ljyh.mei.ui.navigation.meiloxHeaderAction
+import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,7 +18,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -39,13 +40,12 @@ import com.ljyh.mei.R
 import com.ljyh.mei.data.model.room.DownloadStatus
 import com.ljyh.mei.data.model.room.DownloadTask
 import com.ljyh.mei.di.AppDatabase
-import com.ljyh.mei.ui.component.GlobalProfileAvatarButton
-import io.github.neoruaa.glasmio.ui.GlasmioButton
+import com.ljyh.mei.ui.component.globalProfileHeaderAction
 import io.github.neoruaa.glasmio.ui.GlasmioCard
 import io.github.neoruaa.glasmio.glass.GlassEmphasis
 import io.github.neoruaa.glasmio.ui.GlasmioIconButton
 import io.github.neoruaa.glasmio.ui.GlasmioListRow
-import io.github.neoruaa.glasmio.scaffold.GlasmioPinnedListPage
+import com.ljyh.mei.ui.navigation.MeiloXPinnedListPage
 import io.github.neoruaa.glasmio.ui.GlasmioScrollableTabRow
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.icons.SfSymbol
@@ -89,11 +89,11 @@ private fun aggregateDownloadTasks(tasks: List<DownloadTask>): DownloadTaskAggre
 
 @Composable
 fun DownloadManageScreen(
-    @Suppress("UNUSED_PARAMETER") scrollBehavior: TopAppBarScrollBehavior,
     isNavigationTab: Boolean = false,
 ) {
     val navController = LocalNavController.current
     val context = LocalContext.current
+    val resumeDownloadLabel = stringResource(R.string.resumed_download)
     val scope = rememberCoroutineScope()
     val downloadDao = remember(context) { AppDatabase.getDatabase(context).downloadDao() }
     val allTasksFlow = remember(downloadDao) { downloadDao.getAll() }
@@ -103,18 +103,26 @@ fun DownloadManageScreen(
     val taskAggregation = remember(allTasks) { aggregateDownloadTasks(allTasks) }
     val filteredTasks = taskAggregation.tasksByFilter.getValue(selectedFilter)
 
-    GlasmioPinnedListPage(
+    MeiloXPinnedListPage(
         title = stringResource(R.string.download_management),
         bottomPadding = insets.calculateBottomPadding(),
         verticalArrangement = Arrangement.spacedBy(0.dp),
         onNavigateBack = if (isNavigationTab) null else ({ navController.navigateUp() }),
         actions = {
-            if (allTasks.isNotEmpty()) {
-                GlasmioIconButton({ DownloadManager.deleteAll(context) }) {
-                    SfIcon("trash", stringResource(R.string.clear_downloads))
-                }
-            }
-            if (isNavigationTab) GlobalProfileAvatarButton()
+            listOfNotNull(
+                if (allTasks.isNotEmpty()) meiloxHeaderAction(
+                    key = "downloads.clear",
+                    contentDescription = stringResource(R.string.clear_downloads),
+                    onClick = {
+                        scope.launch {
+                            if (!DownloadManager.deleteAll(context).await()) {
+                                Toast.makeText(context, R.string.downloads_delete_failed, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                ) { SfIcon("trash", null) } else null,
+                if (isNavigationTab) globalProfileHeaderAction() else null,
+            )
         },
     ) {
         item(key = "download-filters") {
@@ -156,7 +164,7 @@ fun DownloadManageScreen(
                             DownloadManager.resumeSong(
                                 context,
                                 task.songId,
-                                context.getString(R.string.resumed_download),
+                                resumeDownloadLabel,
                             )
                         }
                     },

@@ -1,125 +1,129 @@
 package com.ljyh.mei.ui.component.player
 
-import android.util.Log
-import androidx.compose.ui.graphics.Color
-import androidx.datastore.dataStore
+import android.widget.Toast
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.google.gson.JsonObject
 import com.ljyh.mei.AppContext
-import com.ljyh.mei.constants.CookieKey
+import com.ljyh.mei.R
 import com.ljyh.mei.constants.DownloadPathKey
 import com.ljyh.mei.constants.DownloadQualityKey
 import com.ljyh.mei.constants.MusicQuality
-import com.ljyh.mei.constants.UserIdKey
-import com.ljyh.mei.data.model.Lyric
 import com.ljyh.mei.data.model.MediaMetadata
-import com.ljyh.mei.data.model.Tracks
-import com.ljyh.mei.data.model.UserPlaylist
-import com.ljyh.mei.data.model.api.CreatePlaylistResult
-import com.ljyh.mei.data.model.api.Intelligence
+import com.ljyh.mei.data.model.toSourceTrack
 import com.ljyh.mei.data.model.qq.u.SearchResult
 import com.ljyh.mei.data.model.room.Playlist
 import com.ljyh.mei.data.model.room.QQSong
-import com.ljyh.mei.data.model.weapi.Radio
 import com.ljyh.mei.data.network.Resource
-import com.ljyh.mei.data.network.neteaseSessionFingerprint
-import com.ljyh.mei.data.repository.PlayerRepository
-import com.ljyh.mei.data.repository.LibraryCollectionsRepository
-import com.ljyh.mei.data.repository.PlaylistRepository
-import com.ljyh.mei.data.repository.UserRepository
 import com.ljyh.mei.di.repository.LocalPlaylistRepository
-import com.ljyh.mei.di.repository.observeOwnedPlaylists
-import com.ljyh.mei.di.repository.toLocalPlaylist
-import com.ljyh.mei.di.repository.ColorRepository
-import com.ljyh.mei.di.repository.LikeRepository
 import com.ljyh.mei.di.repository.QQSongRepository
 import com.ljyh.mei.playback.MediaUriProvider
+import com.ljyh.mei.source.api.*
+import com.ljyh.mei.source.core.SourceFeatureClient
+import com.ljyh.mei.source.core.SourceRouter
+import com.ljyh.mei.source.core.SourceTrackFavorites
 import com.ljyh.mei.ui.model.LyricCandidate
 import com.ljyh.mei.ui.model.LyricData
 import com.ljyh.mei.ui.model.MoreAction
 import com.ljyh.mei.ui.model.SortOrder
 import com.ljyh.mei.ui.model.resolveMoreActionOrder
+import com.ljyh.mei.ui.model.availableFor
 import com.ljyh.mei.utils.dataStore
 import com.ljyh.mei.utils.get
 import com.ljyh.mei.utils.lyric.LyricManager
+import com.ljyh.mei.utils.lyric.lyricStorageKey
 import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.firstOrNull
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
 import timber.log.Timber
 import javax.inject.Inject
 
 @HiltViewModel
 class PlayerViewModel @Inject constructor(
-    private val repository: PlayerRepository,
     private val qqSongRepository: QQSongRepository,
-    private val userRepository: UserRepository,
     private val localPlaylistRepository: LocalPlaylistRepository,
-    private val playlistRepository: PlaylistRepository,
-    private val likeRepository: LikeRepository,
-    private val colorRepository: ColorRepository,
     val lyricManager: LyricManager,
     private val mediaUriProvider: MediaUriProvider,
-    private val collections: LibraryCollectionsRepository,
+    private val sourceRouter: SourceRouter,
+    private val sourceFeatures: SourceFeatureClient,
 ) : ViewModel() {
-    val searchResult: StateFlow<Resource<SearchResult>> = lyricManager.qqSearchResult
+    val searchResult = lyricManager.qqSearchResult
     val lyric: StateFlow<LyricData> = lyricManager.lyricData
     val lyricCandidates: StateFlow<List<LyricCandidate>> = lyricManager.lyricCandidates
     val lyricOffsetMs: StateFlow<Int> = lyricManager.lyricOffsetMs
-    val songLikes = repository.songLikes
-    val songLikeGeneration = repository.songLikeGeneration
-    val songLikeAccount = collections.accounts.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000L),
-        initialValue = null,
-    )
-
-    suspend fun ensureSongLikes(ids: Set<Long>, expectedSession: String): Resource<Unit> =
-        repository.ensureSongLikes(ids, expectedSession)
+    val sourceProviders = sourceRouter.registry.providers
+    fun isActionAvailable(action: MoreAction, metadata: MediaMetadata?): Boolean =
+        action.availableFor(metadata, metadata?.trackRef?.providerId?.let { sourceRouter.registry.provider(it) })
+    internal val trackFavorites get() = sourceRouter.trackFavorites
 
     private val _like = MutableStateFlow<Resource<Boolean>>(Resource.Loading)
     val like: StateFlow<Resource<Boolean>> = _like
-    private var selectedLikeId: String? = null
+    private val mutableLikeFailures = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val likeFailures = mutableLikeFailures.asSharedFlow()
+    private val _canLike = MutableStateFlow(false)
+    val canLike: StateFlow<Boolean> = _canLike.asStateFlow()
+    private var selectedLikeRef: TrackRef? = null
+    private var selectedLikeProvider: MusicProvider? = null
+    private var selectedLikeProviderVersion: String? = null
+    private var selectedLikeAccountRevision: String? = null
     private var likeSelectionGeneration = 0L
     private var likeStatusJob: Job? = null
+    private var sourceLikeWriteJob: Job? = null
+    private var sourceLikePreview: Pair<TrackRef, SourceTrackFavorites.Preview>? = null
 
     init {
         viewModelScope.launch {
-            repository.songLikes.collect { likes ->
-                _like.value = likes[selectedLikeId]?.let { Resource.Success(it) } ?: Resource.Loading
+            sourceRouter.registry.revision.collect {
+                selectedLikeRef?.let(::getSourceLike)
+            }
+        }
+        var seenLikeRevision = sourceRouter.trackLikeRevision.value.sequence
+        viewModelScope.launch {
+            sourceRouter.trackLikeRevision.collect { revision ->
+                if (revision.sequence == seenLikeRevision) return@collect
+                // A conflated revision can cover writes to more than one track.
+                val changedTrack = revision.track.takeIf { revision.sequence == seenLikeRevision + 1 }
+                seenLikeRevision = revision.sequence
+                selectedLikeRef?.takeIf { changedTrack == null || it == changedTrack }?.let {
+                    if (sourceLikeWriteJob?.isActive != true) getSourceLike(it)
+                }
+            }
+        }
+        viewModelScope.launch {
+            sourceRouter.registry.providers.collectLatest { providers ->
+                coroutineScope {
+                    providers.forEach { provider ->
+                        val account = (provider as? AccountRevisionCapability)?.accountRevision ?: return@forEach
+                        launch {
+                            account.distinctUntilChanged().drop(1).collect {
+                                if (playlistChoiceOwner?.id == provider.id) mutableMyPlaylists.value = emptyList()
+                                if (selectedLikeRef?.providerId == provider.id) {
+                                    sourceLikeWriteJob?.cancel()
+                                    clearSourceLikePreview()
+                                    selectedLikeRef?.let(::getSourceLike)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 
     private var playlistChoicesJob: Job? = null
 
-    private val _createPlaylist = MutableStateFlow<Resource<CreatePlaylistResult>>(Resource.Loading)
-    val createPlaylist: StateFlow<Resource<CreatePlaylistResult>> = _createPlaylist
+    private val _createPlaylist = MutableStateFlow<Resource<SourcePlaylist>>(Resource.Loading)
+    val createPlaylist: StateFlow<Resource<SourcePlaylist>> = _createPlaylist
 
 
-    private val _intelligenceList = MutableStateFlow<Resource<Intelligence>>(Resource.Loading)
-    val intelligenceList: StateFlow<Resource<Intelligence>> = _intelligenceList
+    private val _intelligenceList = MutableStateFlow<Resource<List<Track>>>(Resource.Loading)
+    val intelligenceList: StateFlow<Resource<List<Track>>> = _intelligenceList
 
 
-    private val _songDetail = MutableStateFlow<Resource<Tracks>>(Resource.Loading)
-    val songDetail: StateFlow<Resource<Tracks>> = _songDetail
+    private val _songDetail = MutableStateFlow<Resource<Track>>(Resource.Loading)
+    val songDetail: StateFlow<Resource<Track>> = _songDetail
 
     private var intelligenceJob: Job? = null
 
@@ -131,6 +135,11 @@ class PlayerViewModel @Inject constructor(
             mediaUriProvider.getAvailableDownloadQualities(mediaId.toString())
         }
 
+    suspend fun getAvailableDownloadQualities(metadata: MediaMetadata): List<MusicQuality> =
+        withContext(Dispatchers.IO) {
+            mediaUriProvider.getAvailableDownloadQualities(TrackRefCodec.mediaId(metadata.trackRef))
+        }
+
     val localPlaylists: StateFlow<List<Playlist>> = localPlaylistRepository.getAllPlaylist()
         .stateIn(
             scope = viewModelScope,
@@ -138,46 +147,137 @@ class PlayerViewModel @Inject constructor(
             initialValue = emptyList()
         )
 
-    val myPlaylists: StateFlow<List<Playlist>> = observeOwnedPlaylists(
-        localPlaylistRepository.getAllPlaylist(), collections.accounts,
-    )
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000L),
-            initialValue = emptyList()
-        )
+    private val mutableMyPlaylists = MutableStateFlow<List<Playlist>>(emptyList())
+    val myPlaylists = mutableMyPlaylists.asStateFlow()
+    private var playlistChoiceOwner: MusicProvider? = null
+    private var playlistChoiceAccount: String? = null
 
     fun getLike(id: Long) {
-        val expectedSession = neteaseSessionFingerprint(AppContext.instance.dataStore[CookieKey].orEmpty())
-        val key = id.toString()
-        selectedLikeId = key
+        val current = mediaMetadata?.takeIf { it.id == id }
+        if (current != null) getLike(current)
+        else TrackRefCodec.decode(id.toString())?.let(::getSourceLike) ?: clearLikeSelection()
+    }
+
+    fun getLike(metadata: MediaMetadata?) {
+        if (metadata == null || metadata.isLocal || metadata.isPodcast) { clearLikeSelection(); return }
+        getSourceLike(metadata.trackRef)
+    }
+
+    private fun getSourceLike(ref: TrackRef) {
+        val provider = sourceLikeProvider(ref)
+        val selectionChanged = selectedLikeRef != ref
+        val providerChanged = selectedLikeProvider !== provider || selectedLikeProviderVersion != provider?.version
+        if (selectionChanged || providerChanged) {
+            sourceLikeWriteJob?.cancel()
+            clearSourceLikePreview()
+        }
+        selectedLikeRef = ref
+        selectedLikeProvider = provider
+        selectedLikeProviderVersion = provider?.version
+        selectedLikeAccountRevision = null
         val generation = ++likeSelectionGeneration
-        _like.value = repository.songLikes.value[key]?.let { Resource.Success(it) } ?: Resource.Loading
         likeStatusJob?.cancel()
+        _canLike.value = provider != null
+        if (provider == null) { _like.value = Resource.Success(false); return }
+        _like.value = trackFavorites.state.value[ref]?.let { Resource.Success(it) } ?: Resource.Loading
         likeStatusJob = viewModelScope.launch {
-            val result = repository.checkSongLike(id, expectedSession)
-            if (selectedLikeId == key && likeSelectionGeneration == generation) {
-                _like.value = repository.songLikes.value[key]?.let { Resource.Success(it) } ?: result
+            try {
+                val revision = (provider as? AccountRevisionCapability)?.accountRevision?.first()
+                if (currentSourceLike(ref, generation, provider)) selectedLikeAccountRevision = revision
+                val liked = sourceRouter.liked(ref)
+                if ((provider as? AccountRevisionCapability)?.accountRevision?.first() != revision) return@launch
+                if (currentSourceLike(ref, generation, provider)) {
+                    selectedLikeAccountRevision = revision
+                    _like.value = Resource.Success(liked)
+                }
+            } catch (cancelled: CancellationException) { throw cancelled
+            } catch (error: Exception) {
+                if (currentSourceLike(ref, generation, provider)) _like.value = Resource.Error(sourceLikeError(error))
             }
         }
     }
 
-    fun like(id: String) {
-        val expectedSession = neteaseSessionFingerprint(AppContext.instance.dataStore[CookieKey].orEmpty())
-        viewModelScope.launch {
-            val result = repository.toggleLike(id, expectedSession)
-            if (result is Resource.Error) {
-                Timber.tag("PlayerViewModel").w("Unable to toggle song like: %s", result.message)
+    private fun sourceLikeProvider(ref: TrackRef): MusicProvider? = sourceRouter.registry.provider(ref.providerId)?.takeIf {
+        SourceCapability.LIKE in it.capabilities && it is LikeCapability && it.canReadLikes && it.canWriteLikes
+    }
+
+    private fun currentSourceLike(ref: TrackRef, generation: Long, provider: MusicProvider): Boolean =
+        selectedLikeRef == ref && likeSelectionGeneration == generation && sourceLikeProvider(ref) === provider &&
+            selectedLikeProviderVersion == provider.version
+
+    private fun clearLikeSelection() {
+        selectedLikeRef = null
+        selectedLikeProvider = null
+        selectedLikeProviderVersion = null
+        selectedLikeAccountRevision = null
+        likeSelectionGeneration++
+        likeStatusJob?.cancel()
+        sourceLikeWriteJob?.cancel()
+        clearSourceLikePreview()
+        _canLike.value = false
+        _like.value = Resource.Success(false)
+    }
+
+    fun like(metadata: MediaMetadata) {
+        if (metadata.trackRef != mediaMetadata?.trackRef || metadata.isLocal || metadata.isPodcast) return
+        val ref = metadata.trackRef
+        val provider = sourceLikeProvider(ref) ?: return
+        if (selectedLikeRef != ref || selectedLikeProvider !== provider) getSourceLike(ref)
+        val current = (_like.value as? Resource.Success<Boolean>)?.data
+        val generation = likeSelectionGeneration
+        val account = ((provider as? AccountRevisionCapability)?.accountRevision as? StateFlow<String?>)?.value
+            ?: selectedLikeAccountRevision
+        if (!currentSourceLike(ref, generation, provider)) return
+        likeStatusJob?.cancel()
+        val desired = !(current ?: false)
+        _like.value = Resource.Success(desired)
+        sourceLikePreview = ref to trackFavorites.preview(ref, desired)
+        if (sourceLikeWriteJob?.isActive == true) return
+        sourceLikeWriteJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            var confirmed = current
+            try {
+                while (currentSourceLike(ref, generation, provider)) {
+                    currentCoroutineContext().ensureActive()
+                    val attempted = (_like.value as? Resource.Success<Boolean>)?.data ?: return@launch
+                    sourceRouter.setLiked(ref, attempted, account, provider)
+                    if (!currentSourceLike(ref, generation, provider)) return@launch
+                    confirmed = attempted
+                    if ((_like.value as? Resource.Success<Boolean>)?.data == attempted) break
+                }
+            } catch (cancelled: CancellationException) { throw cancelled
+            } catch (error: Exception) {
+                if (currentSourceLike(ref, generation, provider)) {
+                    val message = sourceLikeError(error)
+                    _like.value = confirmed?.let { Resource.Success(it) } ?: Resource.Error(message)
+                    mutableLikeFailures.tryEmit(Unit)
+                    Toast.makeText(AppContext.instance, message, Toast.LENGTH_SHORT).show()
+                }
+            } finally {
+                if (sourceLikeWriteJob === currentCoroutineContext()[Job]) clearSourceLikePreview()
             }
         }
+        sourceLikeWriteJob?.start()
+    }
+
+    private fun clearSourceLikePreview() {
+        sourceLikePreview?.let { (ref, preview) -> trackFavorites.finish(ref, preview) }
+        sourceLikePreview = null
+    }
+
+    private fun sourceLikeError(error: Exception): String = when ((error as? SourceException)?.code) {
+        SourceErrorCode.AUTH_REQUIRED, SourceErrorCode.AUTH_EXPIRED -> "请在音源管理中更新登录状态"
+        SourceErrorCode.MISSING_PROVIDER -> "来源未安装或已停用"
+        SourceErrorCode.UNSUPPORTED -> "此音源不支持收藏歌曲"
+        SourceErrorCode.TIMEOUT -> "收藏请求超时"
+        else -> "无法更新歌曲收藏状态"
     }
 
 
     private val _qqSong = MutableStateFlow<QQSong?>(null)
     val qqSong: StateFlow<QQSong?> = _qqSong
 
-    fun searchQQSong(keyword: String) {
-        lyricManager.searchQQSong(keyword)
+    fun searchQQSong(metadata: MediaMetadata, keyword: String) {
+        lyricManager.searchQQSong(metadata, keyword)
     }
 
     fun selectQQSong(
@@ -211,65 +311,193 @@ class PlayerViewModel @Inject constructor(
 
     fun deleteSongById(id: String) {
         val metadata = mediaMetadata ?: return
-        if (metadata.id.toString() == id) lyricManager.resetLyricSource(metadata)
+        if (metadata.lyricStorageKey() == id) lyricManager.resetLyricSource(metadata)
     }
 
     suspend fun getQQSongId(metadataId: Long): String? {
+        if (metadataId == 0L) return null
         return qqSongRepository.getQQSong(metadataId.toString()).firstOrNull()?.qid
     }
 
+    suspend fun getQQSongId(metadata: MediaMetadata): String? =
+        qqSongRepository.getQQSong(metadata.lyricStorageKey()).firstOrNull()?.qid
 
 
-    fun refreshPlaylistChoices() {
-        playlistChoicesJob?.cancel()
-        playlistChoicesJob = viewModelScope.launch {
-            collections.accounts.collectLatest { account ->
-                if (account == null) return@collectLatest
-                try {
-                    val playlists = collections.allPlaylists(account)
-                    if (collections.accounts.first() == account) {
-                        localPlaylistRepository.mergeRemotePlaylists(playlists.map { it.toLocalPlaylist() })
-                    }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    Timber.w(error, "Unable to refresh playlist choices")
-                }
+
+    private val mutableQueueCollectionInProgress = MutableStateFlow(false)
+    val queueCollectionInProgress = mutableQueueCollectionInProgress.asStateFlow()
+
+    fun likeQueueTracks(tracks: List<TrackRef>) = collectQueue(tracks.size, R.string.queue_liked_count) {
+        setQueueTracksLiked(tracks)
+    }
+
+    fun saveQueuePlaylist(tracks: List<TrackRef>, name: String, privacy: Boolean) =
+        collectQueue(tracks.size, R.string.queue_playlist_count) { createQueuePlaylist(tracks, name, privacy) }
+
+    private fun collectQueue(total: Int, message: Int, collect: suspend () -> Int) {
+        if (total <= 0 || !mutableQueueCollectionInProgress.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            val app = AppContext.instance
+            try {
+                Toast.makeText(app, app.getString(message, collect(), total), Toast.LENGTH_SHORT).show()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Timber.w(error, "Could not collect queue tracks")
+                Toast.makeText(app, R.string.queue_collection_failed, Toast.LENGTH_SHORT).show()
+            } finally {
+                mutableQueueCollectionInProgress.value = false
             }
         }
     }
 
-    fun createPlaylist(
-        name: String,
-        privacy: Boolean = false, // 0 普通歌单, 10 隐私歌单
-        type: String = "NORMAL" // 默认 NORMAL, VIDEO 视频歌单, SHARED 共享歌单
-    ) {
-        viewModelScope.launch {
-            _createPlaylist.value = Resource.Loading
-            _createPlaylist.value = playlistRepository.createPlaylist(name, privacy, type)
+    private suspend fun setQueueTracksLiked(tracks: List<TrackRef>): Int {
+        var liked = 0
+        for ((providerId, refs) in tracks.groupBy(TrackRef::providerId)) {
+            val owner = sourceRouter.registry.provider(providerId) ?: continue
+            val revision = (owner as? AccountRevisionCapability)?.accountRevision?.first()
+            for (batch in refs.chunked(100)) {
+                val status = try {
+                    sourceRouter.liked(batch)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    break
+                }
+                for (ref in batch) {
+                    try {
+                        ensurePlaylistAccount(owner, revision)
+                        if (status[ref] != true) sourceRouter.setLiked(ref, true, revision, owner)
+                        liked++
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // A rejected track does not prevent saving the rest of the queue.
+                    }
+                }
+            }
+        }
+        return liked
+    }
+
+    private suspend fun createQueuePlaylist(tracks: List<TrackRef>, name: String, privacy: Boolean): Int {
+        val providerId = tracks.first().providerId
+        val owner = sourceRouter.registry.requireProvider(providerId)
+        val revision = (owner as? AccountRevisionCapability)?.accountRevision?.first()
+        val playlist = sourceRouter.createPlaylist(providerId, name, privacy = privacy,
+            expectedAccountRevision = revision, expectedProvider = owner)
+        var added = 0
+        for (batch in tracks.chunked(100)) {
+            try {
+                ensurePlaylistAccount(owner, revision)
+                sourceRouter.addTracks(playlist.ref, batch, revision, owner)
+                added += batch.size
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Keep the created playlist and report the number of confirmed tracks.
+                break
+            }
+        }
+        return added
+    }
+
+    fun refreshPlaylistChoices() {
+        playlistChoicesJob?.cancel()
+        mutableMyPlaylists.value = emptyList()
+        playlistChoiceOwner = null
+        val providerId = mediaMetadata?.trackRef?.providerId ?: return
+        playlistChoicesJob = viewModelScope.launch {
+            try {
+                sourceRouter.registry.awaitInitialized()
+                val owner = sourceRouter.registry.requireProvider(providerId)
+                val account = sourceRouter.account(providerId) ?: return@launch
+                val revision = (owner as? AccountRevisionCapability)?.accountRevision?.first()
+                val choices = mutableListOf<SourcePlaylist>()
+                var cursor: String? = null
+                var offset = 0
+                val seen = mutableSetOf<String>()
+                do {
+                    val page = sourceRouter.library(providerId, LibraryCollection.CREATED_PLAYLISTS, PageRequest(offset, 100, cursor))
+                    choices += page.items.mapNotNull { (it as? SourceItem.PlaylistItem)?.playlist }
+                    if (!page.hasMore) break
+                    cursor = page.nextCursor ?: throw SourceException(SourceErrorCode.INVALID_RESPONSE)
+                    if (!seen.add(cursor) || choices.size > 10_000) throw SourceException(SourceErrorCode.INVALID_RESPONSE)
+                    offset += page.items.size
+                } while (true)
+                ensurePlaylistAccount(owner, revision)
+                playlistChoiceOwner = owner
+                playlistChoiceAccount = revision
+                mutableMyPlaylists.value = choices.distinctBy { it.ref }.map { playlist ->
+                    Playlist(id = "source:${providerId.length}:$providerId:${playlist.ref.playlistId}",
+                        title = playlist.title, cover = playlist.artworkUrl, author = account.ref.accountId.value,
+                        authorName = account.displayName, authorAvatar = account.avatarUrl, count = playlist.trackCount,
+                        description = playlist.description, providerId = providerId, providerPlaylistId = playlist.ref.playlistId)
+                }
+            } catch (cancelled: CancellationException) { throw cancelled
+            } catch (error: Exception) { Timber.w(error, "Unable to refresh playlist choices") }
         }
     }
 
-    fun intelligenceList(id: String, playlistId: String, startSongId: String) {
-        startIntelligenceMode(id, playlistId, startSongId)
+    private suspend fun ensurePlaylistAccount(owner: MusicProvider, revision: String?) {
+        if (sourceRouter.registry.provider(owner.id) !== owner ||
+            (owner as? AccountRevisionCapability)?.accountRevision?.first() != revision) {
+            throw CancellationException("Source account changed while selecting a playlist")
+        }
     }
 
+    fun addSongToPlaylist(playlist: Playlist, ref: TrackRef, onResult: (Boolean) -> Unit) {
+        val owner = playlistChoiceOwner ?: return
+        val revision = playlistChoiceAccount
+        if (playlist !in myPlaylists.value || playlist.providerId != ref.providerId || owner.id != ref.providerId) return
+        viewModelScope.launch {
+            try {
+                ensurePlaylistAccount(owner, revision)
+                sourceRouter.addTracks(PlaylistRef(playlist.providerId, playlist.providerPlaylistId), listOf(ref))
+                ensurePlaylistAccount(owner, revision)
+                onResult(true)
+            } catch (cancelled: CancellationException) { throw cancelled
+            } catch (_: Exception) { onResult(false) }
+        }
+    }
+
+    fun createPlaylist(name: String, privacy: Boolean = false, type: String = "NORMAL") {
+        val providerId = mediaMetadata?.trackRef?.providerId ?: return
+        viewModelScope.launch {
+            _createPlaylist.value = Resource.Loading
+            try {
+                _createPlaylist.value = Resource.Success(sourceRouter.createPlaylist(providerId, name, privacy = privacy, type = type))
+                refreshPlaylistChoices()
+            } catch (cancelled: CancellationException) { throw cancelled
+            } catch (_: Exception) { _createPlaylist.value = Resource.Error("创建歌单失败") }
+        }
+    }
+
+    fun intelligenceList(id: String, playlistId: String, startSongId: String) = startIntelligenceMode(id, playlistId, startSongId)
+
     fun startIntelligenceMode(id: String, playlistId: String, startSongId: String) {
+        if (listOf(id, playlistId, startSongId).any { it.isBlank() }) return
+        val ref = mediaMetadata?.trackRef?.let { TrackRef(it.providerId, startSongId) }
+            ?: TrackRefCodec.decode(startSongId) ?: return
         intelligenceJob?.cancel()
         intelligenceJob = viewModelScope.launch {
             _songDetail.value = Resource.Loading
             _intelligenceList.value = Resource.Loading
-
-            // Fetch the seed song before publishing the list result so the UI can build one
-            // complete queue instead of reacting to two independently completing requests.
-            val songDetailResult = repository.getSongDetail(startSongId)
-            currentCoroutineContext().ensureActive()
-            _songDetail.value = songDetailResult
-
-            val intelligenceListResult =
-                repository.getIntelligenceList(id, playlistId, startSongId)
-            currentCoroutineContext().ensureActive()
-            _intelligenceList.value = intelligenceListResult
+            try {
+                val owner = sourceFeatures.bind(ref.providerId, "player-intelligence:${java.util.UUID.randomUUID()}")
+                val seed = sourceRouter.getTrack(ref) ?: throw SourceException(SourceErrorCode.NOT_FOUND)
+                owner.ensureCurrent()
+                _songDetail.value = Resource.Success(seed)
+                val result = owner.invoke("discovery", "intelligence", JsonObject().apply {
+                    addProperty("id", id); addProperty("playlistId", playlistId); addProperty("startSongId", startSongId)
+                })
+                val rows = result.takeIf { it.isJsonObject }?.asJsonObject?.getAsJsonArray("tracks")
+                    ?: throw SourceException(SourceErrorCode.INVALID_RESPONSE)
+                val tracks = rows.map { row -> owner.track(row.asJsonObject) }
+                owner.ensureCurrent()
+                _intelligenceList.value = Resource.Success(tracks)
+            } catch (cancelled: CancellationException) { throw cancelled
+            } catch (_: Exception) { _intelligenceList.value = Resource.Error("获取推荐歌曲失败") }
         }
     }
 
@@ -278,16 +506,20 @@ class PlayerViewModel @Inject constructor(
         _songDetail.value = Resource.Loading
     }
 
-    fun getSongDetail(id:String){
+    fun getSongDetail(id: String) {
+        val ref = mediaMetadata?.trackRef?.takeIf { it.trackId == id || TrackRefCodec.mediaId(it) == id }
+            ?: TrackRefCodec.decode(id) ?: return
         viewModelScope.launch {
             _songDetail.value = Resource.Loading
-            val result = repository.getSongDetail(id)
-            Timber.tag("songDetail").d("getSongDetail: $result")
-            _songDetail.value = result
+            try {
+                _songDetail.value = sourceRouter.getTrack(ref)?.let { Resource.Success(it) } ?: Resource.Error("歌曲不存在")
+            } catch (cancelled: CancellationException) { throw cancelled
+            } catch (_: Exception) { _songDetail.value = Resource.Error("获取歌曲失败") }
         }
     }
 
     fun downloadSong(metadata: MediaMetadata, context: android.content.Context, requestedQuality: MusicQuality? = null) {
+        if (metadata.isLocal) return
         viewModelScope.launch {
             val quality = requestedQuality ?: try {
                 val saved = AppContext.instance.dataStore[DownloadQualityKey]
@@ -297,42 +529,35 @@ class PlayerViewModel @Inject constructor(
                 MusicQuality.EXHIGH
             }
 
-            val result = playlistRepository.getSongUrlV1(
-                ids = listOf(metadata.id.toString()),
-                quality = quality
-            )
-
-            if (result is Resource.Success) {
-                val songData = result.data.fullSourceFor(metadata.id.toString())
-                val url = songData?.url
-                if (url != null) {
-                    val downloadPath = AppContext.instance.dataStore[DownloadPathKey]
-                        ?: com.ljyh.mei.utils.DownloadManager.getDefaultDownloadPath()
-
-                    com.ljyh.mei.utils.DownloadManager.enqueue(
-                        context = context,
-                        songs = listOf(
-                            com.ljyh.mei.playback.SongDownloadInfo(
-                                songId = metadata.id.toString(),
-                                url = url,
-                                songTitle = metadata.title,
-                                songArtist = metadata.artists.map { it.name },
-                                songAlbum = metadata.album.title,
-                                songCover = metadata.coverUrl,
-                                duration = metadata.duration,
-                                fileType = songData.encodeType,
-                                quality = songData.level,
-                            )
-                        ),
-                        playlistName = "单曲下载",
-                        downloadPath = downloadPath
-                    )
-                    android.widget.Toast.makeText(context, "已添加到下载队列", android.widget.Toast.LENGTH_SHORT).show()
-                } else {
-                    android.widget.Toast.makeText(context, "无法获取歌曲链接", android.widget.Toast.LENGTH_SHORT).show()
+            try {
+                val resolution = mediaUriProvider.resolveDownloadSource(metadata.toSourceTrack(), quality.text)
+                if (resolution.resource.cachePolicy == CachePolicy.NO_STORE) {
+                    android.widget.Toast.makeText(context, "此音源不允许下载", android.widget.Toast.LENGTH_SHORT).show()
+                    return@launch
                 }
-            } else {
-                android.widget.Toast.makeText(context, "获取链接失败", android.widget.Toast.LENGTH_SHORT).show()
+                val downloadPath = AppContext.instance.dataStore[DownloadPathKey]
+                    ?: com.ljyh.mei.utils.DownloadManager.getDefaultDownloadPath()
+                val queued = com.ljyh.mei.utils.DownloadManager.enqueue(
+                    context = context,
+                    songs = listOf(com.ljyh.mei.playback.SongDownloadInfo(
+                        songId = TrackRefCodec.storageKey(metadata.trackRef),
+                        url = resolution.resource.uri,
+                        songTitle = metadata.title,
+                        songArtist = metadata.artists.map { it.name },
+                        songAlbum = metadata.album.title,
+                        songCover = metadata.coverUrl,
+                        duration = metadata.duration,
+                        quality = quality.text,
+                        originTrackRef = metadata.trackRef,
+                        resolution = resolution,
+                    )),
+                    playlistName = "单曲下载",
+                    downloadPath = downloadPath,
+                )
+                android.widget.Toast.makeText(context, context.getString(com.ljyh.mei.R.string.detail_download_queued, queued), android.widget.Toast.LENGTH_SHORT).show()
+            } catch (cancelled: CancellationException) { throw cancelled
+            } catch (_: Exception) {
+                android.widget.Toast.makeText(context, "获取播放源失败", android.widget.Toast.LENGTH_SHORT).show()
             }
         }
     }

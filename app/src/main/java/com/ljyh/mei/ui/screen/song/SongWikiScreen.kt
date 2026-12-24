@@ -1,6 +1,10 @@
 package com.ljyh.mei.ui.screen.song
 
-import android.content.Context
+import com.ljyh.mei.ui.component.MeiloXProgressIndicator
+import com.ljyh.mei.ui.component.item.AlternateVersionSubtitle
+import com.ljyh.mei.ui.component.item.trackAlternateVersionAction
+
+import com.ljyh.mei.ui.navigation.meiloxHeaderAction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,7 +16,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -34,21 +37,20 @@ import androidx.lifecycle.viewModelScope
 import coil3.compose.AsyncImage
 import com.kyant.capsule.ContinuousRoundedRectangle
 import com.ljyh.mei.R
-import com.ljyh.mei.constants.CookieKey
-import com.ljyh.mei.constants.UserIdKey
 import com.ljyh.mei.data.model.MediaMetadata
-import com.ljyh.mei.data.model.melox.SongWiki
+import com.ljyh.mei.source.shared.OnlineSongWiki as SongWiki
 import com.ljyh.mei.data.model.melox.SongWikiMemoryItem
 import com.ljyh.mei.data.model.melox.SongWikiMemoryKind
-import com.ljyh.mei.data.model.melox.SongWikiSongReference
+import com.ljyh.mei.source.shared.OnlineWikiSong as SongWikiSongReference
+import com.ljyh.mei.data.model.toMediaMetadata
 import com.ljyh.mei.data.model.toMediaItem
-import com.ljyh.mei.data.repository.MeloXRepository
+import com.ljyh.mei.source.shared.SharedOnlineRepository
 import com.ljyh.mei.playback.queue.ListQueue
 import io.github.neoruaa.glasmio.ui.GlasmioButton
 import io.github.neoruaa.glasmio.ui.GlasmioCard
+import io.github.neoruaa.glasmio.ui.GlasmioSectionTitle
 import io.github.neoruaa.glasmio.glass.GlassEmphasis
-import io.github.neoruaa.glasmio.ui.GlasmioIconButton
-import io.github.neoruaa.glasmio.scaffold.GlasmioPinnedListPage
+import com.ljyh.mei.ui.navigation.MeiloXPinnedListPage
 import io.github.neoruaa.glasmio.core.LocalGlassColors
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.icons.SfSymbol
@@ -56,9 +58,7 @@ import com.ljyh.mei.ui.local.LocalNavController
 import com.ljyh.mei.ui.local.LocalPlayerAwareWindowInsets
 import com.ljyh.mei.ui.local.LocalPlayerConnection
 import com.ljyh.mei.ui.screen.Screen
-import com.ljyh.mei.utils.dataStore
 import dagger.hilt.android.lifecycle.HiltViewModel
-import dagger.hilt.android.qualifiers.ApplicationContext
 import java.text.NumberFormat
 import javax.inject.Inject
 import kotlinx.coroutines.Job
@@ -71,7 +71,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 data class SongWikiUiState(
-    val songId: Long? = null,
+    val songId: String? = null,
     val isLoading: Boolean = false,
     val wiki: SongWiki? = null,
     val error: String? = null,
@@ -79,34 +79,33 @@ data class SongWikiUiState(
 
 @HiltViewModel
 class SongWikiViewModel @Inject constructor(
-    private val repository: MeloXRepository,
-    @ApplicationContext private val context: Context,
+    onlineRepository: SharedOnlineRepository,
+    savedStateHandle: androidx.lifecycle.SavedStateHandle,
 ) : ViewModel() {
+    private val repository = onlineRepository.screen("song-wiki", savedStateHandle["providerId"])
     private val _state = MutableStateFlow(SongWikiUiState())
     val state = _state.asStateFlow()
     private var loadJob: Job? = null
 
     init {
         viewModelScope.launch {
-            context.dataStore.data
-                .map { it[UserIdKey] to it[CookieKey] }
-                .distinctUntilChanged()
-                .collect {
+            repository.sessionChanges.collect { owner ->
                     val songId = _state.value.songId
                     loadJob?.cancel()
                     _state.value = SongWikiUiState()
-                    if (songId != null) load(songId, force = true)
+                    if (songId != null && owner.isNotBlank()) load(songId, force = true)
                 }
         }
     }
 
-    fun load(songId: Long, force: Boolean = false) {
+    fun load(songId: String, force: Boolean = false) {
         if (!force && _state.value.songId == songId && _state.value.wiki != null) return
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
             _state.value = SongWikiUiState(songId = songId, isLoading = true)
             val result = runCatching { repository.songWiki(songId) }
             ensureActive()
+            repository.features().ensureCurrent()
             result
                 .onSuccess { _state.value = SongWikiUiState(songId = songId, wiki = it) }
                 .onFailure {
@@ -118,7 +117,7 @@ class SongWikiViewModel @Inject constructor(
 
 @Composable
 fun SongWikiScreen(
-    songId: Long,
+    songId: String,
     viewModel: SongWikiViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsState()
@@ -129,20 +128,22 @@ fun SongWikiScreen(
     val pageTitle = stringResource(R.string.song_wiki)
     LaunchedEffect(songId) { viewModel.load(songId) }
 
-    GlasmioPinnedListPage(
+    MeiloXPinnedListPage(
         title = pageTitle,
         onNavigateBack = navController::navigateUp,
         bottomPadding = insets.calculateBottomPadding(),
         actions = {
-            GlasmioIconButton({ viewModel.load(songId, force = true) }) {
-                SfIcon(SfSymbol.ArrowClockwise, stringResource(R.string.refresh))
-            }
+            listOf(meiloxHeaderAction(
+                key = "song-wiki.refresh",
+                contentDescription = stringResource(R.string.refresh),
+                onClick = { viewModel.load(songId, force = true) },
+            ) { SfIcon(SfSymbol.ArrowClockwise, null) })
         },
     ) {
         when {
             state.isLoading -> item {
                 Box(Modifier.fillMaxWidth().padding(64.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
+                    MeiloXProgressIndicator()
                 }
             }
             state.error != null -> item {
@@ -275,7 +276,7 @@ fun SongWikiScreen(
                                 } else null,
                                 symbolName = "chevron.right",
                                 onClick = {
-                                    Screen.PlayList.navigate(navController) { addPath(playlist.id.toString()) }
+                                    com.ljyh.mei.ui.screen.source.navigateSourceContent(navController, playlist.ref)
                                 },
                             )
                         }
@@ -320,13 +321,8 @@ private fun WikiEmptyCard() {
 
 @Composable
 private fun WikiSection(title: String, content: @Composable () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            title,
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 4.dp),
-        )
+    Column {
+        GlasmioSectionTitle(title)
         GlasmioCard(Modifier.fillMaxWidth()) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
                 content()
@@ -374,12 +370,15 @@ private fun WikiLabeledRow(label: String, value: String) {
 
 @Composable
 private fun WikiSongRow(song: SongWikiSongReference, onClick: () -> Unit) {
+    val alternateVersion = trackAlternateVersionAction(song.track.ref, song.title, song.track.hasAlternateVersion)
     WikiArtworkRow(
         artworkUrl = song.artworkUrl,
         title = song.title,
         subtitle = listOfNotNull(song.artist, song.note).joinToString(" · ").ifBlank { null },
         symbolName = "play.fill",
-        onClick = onClick,
+        showAlternateVersion = alternateVersion != null,
+        onAlternateVersionClick = alternateVersion?.onBadgeClick,
+        onClick = alternateVersion?.onRowClick ?: onClick,
     )
 }
 
@@ -389,6 +388,8 @@ private fun WikiArtworkRow(
     title: String,
     subtitle: String?,
     symbolName: String,
+    showAlternateVersion: Boolean = false,
+    onAlternateVersionClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     GlasmioCard(
@@ -404,14 +405,21 @@ private fun WikiArtworkRow(
             )
             Column(Modifier.weight(1f).padding(horizontal = 11.dp)) {
                 Text(title, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                subtitle?.let {
-                    Text(
-                        it,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                val subtitleColor = MaterialTheme.colorScheme.onSurfaceVariant
+                AlternateVersionSubtitle(
+                    showBadge = showAlternateVersion,
+                    color = subtitleColor,
+                    onBadgeClick = onAlternateVersionClick,
+                ) {
+                    subtitle?.let {
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = subtitleColor,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
             SfIcon(
@@ -428,13 +436,4 @@ private fun WikiArtworkRow(
     }
 }
 
-private fun SongWikiSongReference.asMediaMetadata() = MediaMetadata(
-    id = id,
-    title = title,
-    coverUrl = artworkUrl.orEmpty(),
-    artists = artist.orEmpty().split(" / ").filter(String::isNotBlank).map {
-        MediaMetadata.Artist(it.hashCode().toLong(), it)
-    },
-    duration = 0,
-    album = MediaMetadata.Album(0, ""),
-)
+private fun SongWikiSongReference.asMediaMetadata() = track.toMediaMetadata()

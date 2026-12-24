@@ -1,18 +1,15 @@
 package com.ljyh.mei.ui.screen.account
 
-import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.ljyh.mei.constants.CookieKey
-import com.ljyh.mei.constants.UserIdKey
 import com.ljyh.mei.data.model.melox.ListeningStatsPeriod
 import com.ljyh.mei.data.model.melox.ListeningStatsReport
 import com.ljyh.mei.data.model.melox.ListeningStatsSummary
 import com.ljyh.mei.data.model.melox.ListeningStatsYear
-import com.ljyh.mei.data.repository.MeloXRepository
-import com.ljyh.mei.utils.dataStore
+import com.ljyh.mei.source.api.ProviderIds
+import com.ljyh.mei.source.shared.SharedOnlineRepository
+import com.ljyh.mei.source.shared.SharedOnlineSession
 import dagger.hilt.android.lifecycle.HiltViewModel
-import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -23,8 +20,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
@@ -33,6 +30,7 @@ data class ListeningStatsState(
     val summary: ListeningStatsSummary? = null,
     val report: ListeningStatsReport? = null,
     val years: List<ListeningStatsYear> = emptyList(),
+    val hasYears: Boolean = false,
     val loading: Boolean = true,
     val refreshing: Boolean = false,
     val error: String? = null,
@@ -41,28 +39,43 @@ data class ListeningStatsState(
     val canGoNext: Boolean = false,
 ) {
     val canGoPrevious: Boolean
-        get() = !loading && period != ListeningStatsPeriod.Year && (report?.startTimeMs ?: 0) > 0
+        get() = !loading && period != ListeningStatsPeriod.Year && report?.hasPreviousPeriod != false && (report?.startTimeMs ?: 0) > 0
 }
 
 @HiltViewModel
 class ListeningStatsViewModel internal constructor(
-    private val loadSummary: suspend () -> ListeningStatsSummary,
+    private val loadSummary: suspend () -> ListeningStatsSummary?,
     private val loadReport: suspend (ListeningStatsPeriod, Long?) -> ListeningStatsReport,
     private val loadYears: suspend () -> List<ListeningStatsYear>,
     sessionChanges: Flow<Unit> = flowOf(Unit),
+    private val supportsYears: suspend () -> Boolean = { true },
+    private val providerId: () -> String? = { null },
 ) : ViewModel() {
+    val isNetease: Boolean get() = providerId() == ProviderIds.NETEASE
+
     @Inject
-    constructor(repository: MeloXRepository, @ApplicationContext context: Context) : this(
-        loadSummary = { repository.listeningStatsSummary() },
+    constructor(repository: SharedOnlineRepository, savedStateHandle: androidx.lifecycle.SavedStateHandle) : this(
+        repository.screen("listening-stats", savedStateHandle["providerId"]),
+    )
+    private constructor(repository: SharedOnlineSession) : this(
+        loadSummary = { if (repository.features().supports("stats", "listeningStatsSummary")) repository.listeningStatsSummary() else null },
         loadReport = { period, endTimeMs -> repository.listeningStatsReport(period, endTimeMs) },
         loadYears = { repository.listeningStatsYears() },
-        sessionChanges = context.dataStore.data
-            .map { it[UserIdKey] to it[CookieKey] }
-            .distinctUntilChanged()
-            .map { Unit },
-    )
+        sessionChanges = repository.sessionChanges.filter { it.isNotBlank() }.map { Unit },
+        supportsYears = { repository.features().supports("stats", "listeningStatsYears") },
+        providerId = { repository.providerId },
+    ) {
+        viewModelScope.launch { repository.sessionChanges.collect { owner ->
+            if (owner.isBlank()) {
+                revision++
+                loadJob?.cancel()
+                anchors.clear(); anchors += null
+                _state.value = ListeningStatsState(period = _state.value.period, loading = false)
+            }
+        } }
+    }
 
-    private val _state = MutableStateFlow(ListeningStatsState())
+    private val _state = MutableStateFlow(ListeningStatsState(hasYears = isNetease))
     val state = _state.asStateFlow()
     private val anchors = mutableListOf<Long?>(null)
     private var loadJob: Job? = null
@@ -73,20 +86,21 @@ class ListeningStatsViewModel internal constructor(
             sessionChanges.collect {
                 anchors.clear()
                 anchors += null
-                _state.value = ListeningStatsState(period = _state.value.period)
+                _state.value = ListeningStatsState(period = _state.value.period, hasYears = isNetease)
                 readSelection(forceSummary = true)
             }
         }
     }
 
     fun selectPeriod(period: ListeningStatsPeriod) {
-        if (period == _state.value.period) return
+        if (period == _state.value.period || period == ListeningStatsPeriod.Year && !_state.value.hasYears) return
         anchors.clear()
         anchors += null
         _state.value = ListeningStatsState(
             period = period,
             summary = _state.value.summary,
             summaryError = _state.value.summaryError,
+            hasYears = _state.value.hasYears,
         )
         readSelection()
     }
@@ -139,13 +153,17 @@ class ListeningStatsViewModel internal constructor(
         )
         loadJob = viewModelScope.launch {
             coroutineScope {
+                val hasYears = readResult { supportsYears() }.getOrDefault(false)
+                if (expected != revision) return@coroutineScope
+                val period = if (selected.period == ListeningStatsPeriod.Year && !hasYears) ListeningStatsPeriod.Week else selected.period
+                _state.value = _state.value.copy(hasYears = hasYears, period = period)
                 val summary = async {
                     if (forceSummary || selected.summary == null) readResult { loadSummary() } else null
                 }
-                val report = if (selected.period != ListeningStatsPeriod.Year) {
-                    readResult { loadReport(selected.period, anchor) }
+                val report = if (period != ListeningStatsPeriod.Year) {
+                    readResult { loadReport(period, anchor) }
                 } else null
-                val years = if (selected.period == ListeningStatsPeriod.Year) readResult { loadYears() } else null
+                val years = if (period == ListeningStatsPeriod.Year) readResult { loadYears() } else null
                 ensureActive()
                 if (expected != revision) return@coroutineScope
                 _state.value = _state.value.copy(

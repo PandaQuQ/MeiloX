@@ -19,7 +19,7 @@ import io.github.neoruaa.glasmio.glass.LiquidMenuMorphMotion
 import io.github.neoruaa.glasmio.glass.LocalBottomControlContact
 import io.github.neoruaa.glasmio.glass.NavigationDropShadowRenderer
 import io.github.neoruaa.glasmio.glass.NavigationInnerShadowRenderer
-import io.github.neoruaa.glasmio.glass.clipGlassShape
+import androidx.compose.ui.graphics.drawscope.clipPath
 import io.github.neoruaa.glasmio.glass.drawNavigationGlassMaterial
 import io.github.neoruaa.glasmio.glass.expandedLiquidMenuShadowHole
 import io.github.neoruaa.glasmio.glass.liquidContactShape
@@ -33,15 +33,20 @@ import io.github.neoruaa.glasmio.glass.rememberMorphingNavigationGlass
 import io.github.neoruaa.glasmio.glass.rememberNavigationInnerShadows
 import io.github.neoruaa.glasmio.icons.SfSymbol
 import io.github.neoruaa.glasmio.scaffold.GlasmioPinnedListPage
+import io.github.neoruaa.glasmio.scaffold.GlasmioAdaptiveNavigationScaffold
+import io.github.neoruaa.glasmio.scaffold.GlasmioNavigationLayout
+import io.github.neoruaa.glasmio.scaffold.rememberGlasmioAdaptiveNavigationState
 import io.github.neoruaa.glasmio.ui.GlasmioNavigationBar
 import io.github.neoruaa.glasmio.ui.GlasmioTabItem
 
 import android.graphics.RenderNode
+import android.content.res.Configuration
 import android.graphics.Region
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -53,6 +58,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -65,6 +71,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
@@ -80,7 +87,9 @@ import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PixelMap
 import androidx.compose.ui.graphics.drawscope.inset
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
@@ -90,29 +99,47 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.swipe
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.util.lerp
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.kyant.backdrop.backdrops.emptyBackdrop
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberCanvasBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import com.kyant.backdrop.drawBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.emptyBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCanvasBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
+import io.github.neoruaa.glasmio.glass.render.drawBackdrop
 import com.kyant.capsule.ContinuousRoundedRectangle
 import com.kyant.shapes.Capsule
 import com.ljyh.mei.ui.component.sheet.BottomSheet
+import io.github.neoruaa.glasmio.ui.GlasmioTabBar
+import com.ljyh.mei.ui.navigation.MeiloXPinnedListPage
+import com.ljyh.mei.ui.navigation.horizontalBottomBarDimensions
+import com.ljyh.mei.R
+import com.ljyh.mei.ui.component.player.LocalPlayerRoamingModeLabel
+import com.ljyh.mei.ui.component.player.component.applemusic.Title
+import io.github.neoruaa.glasmio.scaffold.GlasmioFloatingSearchButton
 import io.github.neoruaa.glasmio.scaffold.GlasmioBottomSheetState
 import com.ljyh.mei.ui.component.sheet.LocalPlayerSheet
 import com.ljyh.mei.ui.component.sheet.PlayerArtworkGeometry
@@ -120,8 +147,10 @@ import com.ljyh.mei.ui.component.sheet.PlayerSheetLayers
 import io.github.neoruaa.glasmio.scaffold.collapsedAnchor
 import io.github.neoruaa.glasmio.scaffold.expandedAnchor
 import io.github.neoruaa.glasmio.scaffold.rememberGlasmioBottomSheetState
-import com.ljyh.mei.ui.component.sheet.rememberMiniPlayerCompactProgress
+import com.ljyh.mei.ui.component.sheet.rememberMiniPlayerChromeMotion
+import com.ljyh.mei.ui.component.sheet.MiniPlayerChromeMotion
 import com.ljyh.mei.ui.component.sheet.rememberPlayerSheetLayers
+import com.ljyh.mei.ui.component.sheet.rememberPlayerTransitionGlassRenderer
 import com.ljyh.mei.ui.component.sheet.playerContainerRect
 import io.github.neoruaa.glasmio.glass.InteractiveHighlight
 import kotlin.math.abs
@@ -129,7 +158,9 @@ import kotlin.math.roundToInt
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -149,6 +180,246 @@ class GlassBottomBarInteractionTest {
     private val barLayoutDirection = mutableStateOf(LayoutDirection.Ltr)
     private val selections = mutableListOf<String>()
     private var expansions = 0
+
+    @Test
+    fun landscapeStatusBarSpaceStaysStableThroughHideAndShowFrames() {
+        val status = androidx.core.view.WindowInsetsCompat.Type.statusBars()
+        val navigation = androidx.core.view.WindowInsetsCompat.Type.navigationBars()
+        val ime = androidx.core.view.WindowInsetsCompat.Type.ime()
+        val reserved = androidx.core.graphics.Insets.of(0, 24, 0, 0)
+        val bottom = androidx.core.graphics.Insets.of(0, 0, 0, 16)
+        val keyboard = androidx.core.graphics.Insets.of(0, 0, 0, 280)
+        for (height in listOf(24, 12, 0, 8, 24)) {
+            val input = androidx.core.view.WindowInsetsCompat.Builder()
+                .setInsets(status, androidx.core.graphics.Insets.of(0, height, 0, 0))
+                .setInsetsIgnoringVisibility(status, reserved)
+                .setVisible(status, height == 24)
+                .setInsets(navigation, bottom)
+                .setInsets(ime, keyboard)
+                .build()
+            val output = com.ljyh.mei.applyPageTopInsets(input, hasTopTabs = true)
+            assertEquals(reserved, output.getInsets(status))
+            assertEquals(input.isVisible(status), output.isVisible(status))
+            assertEquals(bottom, output.getInsets(navigation))
+            assertEquals(keyboard, output.getInsets(ime))
+            assertSame(input, com.ljyh.mei.applyPageTopInsets(input, hasTopTabs = false))
+        }
+    }
+
+    @Test
+    fun floatingWindowCaptionSharesThePageTopInsetWithTheStatusBar() {
+        val status = androidx.core.view.WindowInsetsCompat.Type.statusBars()
+        val caption = androidx.core.view.WindowInsetsCompat.Type.captionBar()
+        val statusInsets = androidx.core.graphics.Insets.of(0, 24, 0, 0)
+        val captionInsets = androidx.core.graphics.Insets.of(0, 40, 0, 0)
+        val fullscreen = androidx.core.view.WindowInsetsCompat.Builder()
+            .setInsets(status, statusInsets)
+            .setInsetsIgnoringVisibility(status, statusInsets)
+            .build()
+        for (statusHeight in listOf(0, 24)) {
+            val floating = androidx.core.view.WindowInsetsCompat.Builder(fullscreen)
+                .setInsets(status, androidx.core.graphics.Insets.of(0, statusHeight, 0, 0))
+                .setInsets(caption, captionInsets)
+                .build()
+            for (hasTopTabs in listOf(false, true)) {
+                val output = com.ljyh.mei.applyPageTopInsets(floating, hasTopTabs)
+                assertEquals(captionInsets, output.getInsets(status))
+                assertEquals(captionInsets, output.getInsets(caption))
+                assertEquals(captionInsets, output.getInsets(status or caption))
+            }
+        }
+        assertSame(fullscreen, com.ljyh.mei.applyPageTopInsets(fullscreen, hasTopTabs = false))
+    }
+
+    @Test
+    fun landscapeTabsKeepSearchVisibleDuringTapAndDragSelection() {
+        glassAppearance.value = GlassAppearance(liquidGlassEnabled = true)
+        val tabs = (0..2).map { GlasmioTabItem("tab$it", if (it == 2) "Longer Tab 2" else "Tab $it", SfSymbol.House) }
+        val selection = mutableStateOf(tabs.first().key)
+        var searches = 0
+        var searchLabel = ""
+        compose.setContent {
+            searchLabel = androidx.compose.ui.res.stringResource(R.string.app_tab_search)
+            CompositionLocalProvider(
+                LocalGlassAppearance provides glassAppearance.value,
+                LocalGlassColors provides defaultGlassColors(false),
+            ) {
+                GlasmioTabBar(tabs, selection.value, { selection.value = it }, { searches++; selection.value = "search" }, "search",
+                    Modifier.widthIn(max = 400.dp).testTag("landscapeTabs"), searchLabel = searchLabel)
+            }
+        }
+        val restingBar = compose.onNodeWithTag("landscapeTabs").fetchSemanticsNode().boundsInRoot
+        val firstCell = compose.onNodeWithContentDescription("Tab 0").fetchSemanticsNode().boundsInRoot
+        val lastCell = compose.onNodeWithContentDescription("Longer Tab 2").fetchSemanticsNode().boundsInRoot
+        assertTrue("Labels determine cell widths", lastCell.width > firstCell.width)
+        val indicator = compose.onNodeWithTag("LandscapeNavigationIndicator", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        val inset = firstCell.top - restingBar.top
+        assertEquals(inset, indicator.left - restingBar.left, 1f)
+        assertEquals(firstCell.width, indicator.width, 1f)
+        assertEquals(inset, restingBar.bottom - indicator.bottom, 1f)
+        val pressPoint = firstCell.center - restingBar.topLeft
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.onNodeWithTag("landscapeTabs").performTouchInput { down(pressPoint) }
+            compose.mainClock.advanceTimeBy(500L)
+            val pressedBar = compose.onNodeWithTag("landscapeTabs").fetchSemanticsNode().boundsInRoot
+            assertEquals("The layout stays fixed while the native platter expands", restingBar, pressedBar)
+            val lens = compose.onNodeWithTag("LandscapeNavigationLiftedLens", useUnmergedTree = true)
+                .fetchSemanticsNode().boundsInRoot
+            assertTrue("The lifted lens can rise above the platter", lens.top < restingBar.top)
+            assertTrue("The lifted lens can extend below the platter", lens.bottom > restingBar.bottom)
+            compose.onNodeWithTag("landscapeTabs").performTouchInput { up() }
+            compose.mainClock.advanceTimeBy(1000L)
+            val releasedLens = compose.onNodeWithTag("LandscapeNavigationLiftedLens", useUnmergedTree = true)
+                .fetchSemanticsNode().boundsInRoot
+            assertEquals(indicator.height, releasedLens.height, 1f)
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        compose.onNodeWithContentDescription(searchLabel).assertIsDisplayed().performClick()
+        compose.runOnIdle { selection.value = tabs.last().key }
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Longer Tab 2").assertIsDisplayed().performClick()
+        val bar = compose.onNodeWithTag("landscapeTabs").fetchSemanticsNode().boundsInRoot
+        val first = compose.onNodeWithContentDescription("Tab 0").fetchSemanticsNode().boundsInRoot.center - bar.topLeft
+        val last = compose.onNodeWithContentDescription("Longer Tab 2").fetchSemanticsNode().boundsInRoot.center - bar.topLeft
+        compose.onNodeWithTag("landscapeTabs").performTouchInput { swipe(last, first, 500) }
+        compose.waitForIdle()
+        compose.runOnIdle { assertEquals(tabs.first().key, selection.value) }
+        val search = compose.onNodeWithContentDescription(searchLabel).fetchSemanticsNode().boundsInRoot.center - bar.topLeft
+        compose.onNodeWithTag("landscapeTabs").performTouchInput { swipe(first, search, 500) }
+        compose.waitForIdle()
+        compose.runOnIdle {
+            assertEquals("search", selection.value)
+            assertEquals(2, searches)
+        }
+    }
+
+    @Test
+    fun topTabsHidePageHeadingsAndShortLandscapeSharesBottomBarMargins() {
+        val window = mutableStateOf(1000 to 600)
+        var shortLandscapeMargin = 16.dp
+        val heading = hasText("Page heading") and hasAnyAncestor(hasScrollToNodeAction())
+        compose.setContent {
+            val configuration = Configuration(LocalConfiguration.current).apply {
+                screenWidthDp = window.value.first
+                screenHeightDp = window.value.second
+            }
+            CompositionLocalProvider(
+                LocalConfiguration provides configuration,
+                LocalLayoutDirection provides LayoutDirection.Ltr,
+                LocalGlassAppearance provides glassAppearance.value,
+                LocalGlassColors provides defaultGlassColors(false),
+            ) {
+                val horizontalBar = horizontalBottomBarDimensions()
+                val topTabs = com.ljyh.mei.ui.component.utils.rememberDeviceInfo().usesWideLayout && horizontalBar == null
+                SideEffect { shortLandscapeMargin = horizontalBar?.sideMargin ?: 16.dp }
+                GlasmioAdaptiveNavigationScaffold(
+                    state = rememberGlasmioAdaptiveNavigationState(),
+                    sidebar = {},
+                    layout = if (topTabs) GlasmioNavigationLayout.TopTabs else GlasmioNavigationLayout.BottomBar,
+                ) {
+                    MeiloXPinnedListPage("Page heading", onNavigateBack = {}, navigateBackContentDescription = "Page back") {
+                        item { androidx.compose.material3.Text("Page content") }
+                    }
+                }
+            }
+        }
+        val back = compose.onNodeWithContentDescription("Page back")
+        val density = compose.density.density
+        compose.onNode(heading).assertDoesNotExist()
+        compose.onNodeWithText("Page content").assertIsDisplayed()
+        assertEquals(16f * density, back.fetchSemanticsNode().boundsInRoot.left, density)
+        compose.runOnIdle { window.value = 1000 to 400 }
+        compose.onNode(heading).assertIsDisplayed()
+        val margin = compose.runOnIdle { shortLandscapeMargin }
+        assertEquals(margin.value * density, back.fetchSemanticsNode().boundsInRoot.left, density)
+        compose.runOnIdle { window.value = 600 to 1000 }
+        compose.onNode(heading).assertIsDisplayed()
+        assertEquals(16f * density, back.fetchSemanticsNode().boundsInRoot.left, density)
+        compose.runOnIdle { window.value = 711 to 770 }
+        compose.onNode(heading).assertDoesNotExist()
+        compose.runOnIdle { window.value = 377 to 896 }
+        compose.onNode(heading).assertIsDisplayed()
+    }
+
+    @Test
+    fun roamingTitleLabelKeepsArtistStyleAndFollowsTheTitle() {
+        val title = mutableStateOf("Track")
+        val mode = mutableStateOf<String?>(null)
+        val containerWidth = mutableStateOf(320.dp)
+        val fontScale = mutableFloatStateOf(1f)
+        var density = 1f
+        compose.setContent {
+            density = LocalDensity.current.density
+            MaterialTheme {
+                CompositionLocalProvider(
+                    LocalPlayerRoamingModeLabel provides mode.value,
+                    LocalDensity provides Density(density, fontScale.floatValue),
+                ) {
+                    Title(
+                        title = title.value, subTitle = "Artist", isLiked = false,
+                        onLikeClick = {}, onMoreClick = {}, onTitleClick = {},
+                        modifier = Modifier.width(containerWidth.value),
+                        textModifier = Modifier.testTag("roamingMetadata"),
+                        showLikeButton = false, marqueeEnabled = false,
+                    )
+                }
+            }
+        }
+        fun bounds(text: String) = compose.onNodeWithText(text, useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        fun textLayout(text: String) = ArrayList<TextLayoutResult>().also { results ->
+            compose.onNodeWithText(text, useUnmergedTree = true)
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
+        }.single()
+        fun textStyle(text: String) = textLayout(text).layoutInput.style
+        val normalHeight = compose.onNodeWithTag("roamingMetadata", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot.height
+        compose.runOnIdle { mode.value = "Explore Mode" }
+        val label = bounds("Explore Mode")
+        assertEquals("Short titles keep an 8dp gap before the mode label", 8f * density,
+            label.left - bounds("Track").right, density)
+        val artistStyle = textStyle("Artist")
+        val labelStyle = textStyle("Explore Mode")
+        assertEquals(artistStyle.fontSize, labelStyle.fontSize)
+        assertEquals(artistStyle.fontWeight, labelStyle.fontWeight)
+        assertEquals(artistStyle.color, labelStyle.color)
+        assertEquals(artistStyle.shadow, labelStyle.shadow)
+        assertEquals("The mode label does not add a metadata line", normalHeight,
+            compose.onNodeWithTag("roamingMetadata", useUnmergedTree = true)
+                .fetchSemanticsNode().boundsInRoot.height, density)
+        compose.runOnIdle { title.value = "A long track title that must keep its scrolling viewport" }
+        val metadata = compose.onNodeWithTag("roamingMetadata", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        val longLabel = bounds("Explore Mode")
+        assertTrue("The mode remains visible beside a long title", longLabel.width > 0f && longLabel.right <= metadata.right + density)
+        assertTrue("The title viewport stays separate from the mode", bounds(title.value).right <= longLabel.left - 7f * density)
+        compose.runOnIdle { mode.value = null }
+        assertTrue("Ordinary playback hides the mode label", compose.onAllNodesWithText("Explore Mode", useUnmergedTree = true)
+            .fetchSemanticsNodes().isEmpty())
+        compose.runOnIdle {
+            containerWidth.value = 180.dp
+            fontScale.floatValue = 2f
+        }
+        val narrowNormalHeight = compose.onNodeWithTag("roamingMetadata", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot.height
+        val longMode = "A very long scene name that must not replace the track title Mode"
+        compose.runOnIdle { mode.value = longMode }
+        val narrowMetadata = compose.onNodeWithTag("roamingMetadata", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        val narrowTitle = bounds(title.value)
+        val narrowMode = bounds(longMode)
+        assertTrue("Large scene names leave a nonzero title viewport", narrowTitle.width > 0f)
+        assertTrue("A narrow title remains separate from the mode", narrowTitle.right <= narrowMode.left - 7f * density)
+        assertTrue("The mode uses at most 45 percent of the remaining metadata width",
+            narrowMode.width <= (narrowMetadata.width - 8f * density) * 0.45f + density)
+        assertTrue("A long mode label is ellipsized rather than hiding the title", textLayout(longMode).isLineEllipsized(0))
+        assertTrue("The capped mode stays within the metadata", narrowMode.right <= narrowMetadata.right + density)
+        assertEquals("Large mode text does not add a metadata line", narrowNormalHeight,
+            narrowMetadata.height, density)
+    }
 
     @Test
     fun searchInsetsUpdateScrollPaddingWithoutRebuildingListContent() {
@@ -197,6 +468,155 @@ class GlassBottomBarInteractionTest {
             assertEquals("IME padding must remain a measurement read", initialBuilds, contentBuilds)
             assertEquals("The original scrollable bottom reservation is preserved",
                 initialPadding + (140f * density).roundToInt(), listState.layoutInfo.afterContentPadding)
+        }
+    }
+
+    @Test
+    fun homeSearchMorphUsesNativeGlasmioHitAndSymbolSizes() {
+        val progress = mutableFloatStateOf(0f)
+        val description = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
+            .targetContext.getString(com.ljyh.mei.R.string.app_tab_search)
+        var density = 1f
+        var clicks = 0
+        compose.setContent {
+            density = LocalDensity.current.density
+            val backdrop = rememberCanvasBackdrop { drawRect(Color.White) }
+            MaterialTheme {
+                CompositionLocalProvider(
+                    LocalGlassAppearance provides GlassAppearance(reduceTransparency = true),
+                    LocalGlassColors provides defaultGlassColors(isDark = false),
+                ) {
+                    Box(Modifier.size(80.dp), contentAlignment = Alignment.Center) {
+                        GlasmioFloatingSearchButton(
+                            compactProgress = progress,
+                            backdrop = backdrop,
+                            contentDescription = description,
+                            onClick = { clicks++ },
+                        )
+                    }
+                }
+            }
+        }
+        listOf(0f to (62f to 28f), 0.5f to (55f to 28f), 1f to (48f to 28f),
+            0.5f to (55f to 28f), 0f to (62f to 28f)).forEach { (value, sizes) ->
+            compose.runOnIdle { progress.floatValue = value }
+            compose.waitForIdle()
+            val hitBounds = compose.onNodeWithContentDescription(description).fetchSemanticsNode().boundsInRoot
+            val iconBounds = compose.onNodeWithContentDescription(description, useUnmergedTree = true)
+                .fetchSemanticsNode().boundsInRoot
+            assertEquals("The live search surface keeps its specified width at $value", sizes.first * density, hitBounds.width, 1f)
+            assertEquals("The live search surface keeps its specified height at $value", sizes.first * density, hitBounds.height, 1f)
+            assertEquals("SF Symbols keeps its live layout width at $value", sizes.second * density, iconBounds.width, 1f)
+            assertEquals("SF Symbols keeps its live layout height at $value", sizes.second * density, iconBounds.height, 1f)
+            assertEquals("The search glyph stays centered during the morph", hitBounds.center.x, iconBounds.center.x, 1f)
+            assertEquals("The search glyph stays centered during the morph", hitBounds.center.y, iconBounds.center.y, 1f)
+        }
+        compose.onNodeWithContentDescription(description).performTouchInput { click() }
+        compose.runOnIdle { assertEquals("The live search action remains clickable", 1, clicks) }
+    }
+
+    @Test
+    fun materialOwnerRebindingRetainsContactGeometryAndUsesLiveCallbacks() {
+        val owner = mutableStateOf(0)
+        val inset = mutableFloatStateOf(0f)
+        val sourceScale = mutableStateOf(Offset(0.94f, 0.86f))
+        val surfaceWidth = mutableFloatStateOf(90f)
+        val boundsCalls = IntArray(2)
+        val highlightCalls = IntArray(2)
+        val visualCalls = IntArray(2)
+        val visualBounds = arrayOfNulls<Rect>(2)
+        var contact: BottomControlContact? = null
+        var density = 1f
+        compose.setContent {
+            val currentOwner = owner.value
+            density = LocalDensity.current.density
+            val surfaceShape = remember { Capsule() }
+            val backdrop = rememberCanvasBackdrop { drawRect(Color.Gray) }
+            CompositionLocalProvider(
+                LocalGlassAppearance provides GlassAppearance(reduceTransparency = true),
+                LocalGlassColors provides defaultGlassColors(isDark = false),
+            ) {
+                Column {
+                    BottomNavigationContact(backdrop, Modifier.size(240.dp, 56.dp)) {
+                        contact = LocalBottomControlContact.current
+                        val first = rememberBottomControlContactMember(
+                            visualBounds = { size ->
+                                boundsCalls[currentOwner]++
+                                Rect(inset.floatValue, 0f, size.width, size.height)
+                            },
+                            materialPressProgress = { 0f },
+                            highlight = { GlassPressHighlight() },
+                            lensSourceActive = { true },
+                            lensSourceScale = { sourceScale.value },
+                        )
+                        Box(Modifier.size(160.dp, 56.dp).onGloballyPositioned { first?.updateCoordinates(it) })
+                        Spacer(Modifier.width(8.dp))
+                        val second = rememberBottomControlContactMember(
+                            visualBounds = { Rect(Offset.Zero, it) },
+                            materialPressProgress = { 0f },
+                            highlight = { GlassPressHighlight() },
+                        )
+                        Box(Modifier.size(56.dp).onGloballyPositioned { second?.updateCoordinates(it) })
+                    }
+                    GlassSurface(
+                        modifier = Modifier.size(surfaceWidth.floatValue.dp, 44.dp),
+                        backdrop = backdrop,
+                        shape = surfaceShape,
+                        pressHighlight = {
+                            highlightCalls[currentOwner]++
+                            GlassPressHighlight()
+                        },
+                        onVisualBoundsChanged = { bounds, _ ->
+                            visualCalls[currentOwner]++
+                            visualBounds[currentOwner] = bounds
+                        },
+                    ) {}
+                }
+            }
+        }
+        compose.waitForIdle()
+        lateinit var initialSurface: io.github.neoruaa.glasmio.glass.BottomContactSurface
+        compose.runOnIdle {
+            initialSurface = checkNotNull(contact?.surface?.value)
+            assertTrue("The material must have rendered its original owner", visualCalls[0] > 0)
+            assertTrue("The external highlight must have read its original owner", highlightCalls[0] > 0)
+            owner.value = 1
+        }
+        compose.waitForIdle()
+        var retiredBoundsCalls = 0
+        var retiredHighlightCalls = 0
+        var retiredVisualCalls = 0
+        compose.runOnIdle {
+            val rebound = checkNotNull(contact?.surface?.value)
+            assertSame("Unchanged callback geometry keeps its complete material snapshot", initialSurface, rebound)
+            assertTrue("The current geometry owner is evaluated even when its pixels are unchanged", boundsCalls[1] > 0)
+            assertTrue("The current visual owner is called after rebinding", visualCalls[1] > 0)
+            assertTrue("The current external highlight owner is used", highlightCalls[1] > 0)
+            assertEquals(visualBounds[0], visualBounds[1])
+            retiredBoundsCalls = boundsCalls[0]
+            retiredHighlightCalls = highlightCalls[0]
+            retiredVisualCalls = visualCalls[0]
+            inset.floatValue = 6f
+            surfaceWidth.floatValue = 102f
+        }
+        compose.waitForIdle()
+        lateinit var resizedSurface: io.github.neoruaa.glasmio.glass.BottomContactSurface
+        compose.runOnIdle {
+            val current = checkNotNull(contact)
+            resizedSurface = checkNotNull(current.surface.value)
+            assertNotSame("A changed contour must replace the material snapshot", initialSurface.shape, resizedSurface.shape)
+            assertEquals("The live inset reaches the contact geometry", 6f, current.members.first().capsule()!!.bounds.left, 0.01f)
+            assertEquals("The visual callback receives the current layout", 102f * density, visualBounds[1]!!.width, 1f)
+            assertEquals("Retired geometry callbacks cannot be retained", retiredBoundsCalls, boundsCalls[0])
+            assertEquals("Retired highlight callbacks cannot be retained", retiredHighlightCalls, highlightCalls[0])
+            assertEquals("Retired visual callbacks cannot be retained", retiredVisualCalls, visualCalls[0])
+            sourceScale.value = Offset(0.91f, 0.8f)
+        }
+        compose.waitForIdle()
+        compose.runOnIdle {
+            val current = checkNotNull(contact)
+            assertEquals("The sampled material uses the current transform", sourceScale.value, current.lensTransform.value!!.scale)
+            assertNotSame("Changed refraction coverage cannot reuse the old material snapshot", resizedSurface.shape, current.surface.value!!.shape)
         }
     }
 
@@ -809,6 +1229,201 @@ class GlassBottomBarInteractionTest {
                 val x = pressed.width / 2
                 val y = pressed.height / 2
                 assertTrue("Clipping must preserve the interior press light", pressed[x, y].red > resting[x, y].red + 0.02f)
+            }
+        }
+    }
+
+    @Test
+    fun playerPressLightSoftensTheOldBarBoundaryAndFollowsThePointerOutsideIt() {
+        val position = mutableStateOf(Offset(0.25f, 0.5f))
+        val backing = Color(0xFF303030)
+        compose.setContent {
+            val renderer = rememberPlayerTransitionGlassRenderer(emptyBackdrop(), active = false, isDark = false)
+            Canvas(Modifier.size(300.dp, 240.dp).testTag("playerPressLight")) {
+                drawRect(backing)
+                renderer.drawWithPressLight(
+                    scope = this,
+                    highlight = GlassPressHighlight(1f, position.value),
+                    source = Rect(12.dp.toPx(), 60.dp.toPx(), 252.dp.toPx(), 108.dp.toPx()),
+                    bounds = Rect(Offset.Zero, size),
+                    shape = ContinuousRoundedRectangle(32.dp),
+                    isDark = false,
+                ) { drawRect(backing) }
+            }
+        }
+        val surface = compose.onNodeWithTag("playerPressLight")
+        val first = surface.captureToImage().toPixelMap()
+        val scale = first.width / 300f
+        fun sample(image: androidx.compose.ui.graphics.PixelMap, x: Float, y: Float) =
+            image[(x * scale).toInt(), (y * scale).toInt()].red
+        assertEquals("The old bar's lower edge must have no rectangular brightness step",
+            sample(first, 120f, 107f), sample(first, 120f, 109f), 0.02f)
+        assertEquals("Only the current capsule clips the light", backing.red,
+            sample(first, 1f, 1f), 1f / 255f)
+
+        compose.runOnIdle { position.value = Offset(0.75f, 2.75f) }
+        val moved = surface.captureToImage().toPixelMap()
+        assertTrue("A held pointer below the old bar still lights its current position",
+            sample(moved, 192f, 192f) > sample(first, 192f, 192f) + 0.005f)
+        assertTrue("The previous light center dims when the pointer moves",
+            sample(first, 72f, 84f) > sample(moved, 72f, 84f) + 0.005f)
+    }
+
+    @Test
+    fun playerTransitionRetainsTheNativeBarMaterialThroughoutExpansion() {
+        val scenario = mutableStateOf(false to 48.dp)
+        val transitioning = mutableStateOf(false)
+        val panelHeight = mutableStateOf(48.dp)
+        compose.setContent {
+            val (isDark, sourceHeight) = scenario.value
+            CompositionLocalProvider(
+                LocalGlassAppearance provides GlassAppearance(liquidGlassEnabled = true),
+                LocalGlassColors provides defaultGlassColors(isDark),
+            ) {
+                val backdrop = rememberCanvasBackdrop {
+                    drawRect(Color.Black)
+                    val stripeWidth = 16.dp.toPx()
+                    var x = 0f
+                    while (x < size.width) {
+                        drawRect(Color.White, Offset(x, 0f), Size(stripeWidth, size.height))
+                        x += stripeWidth * 2f
+                    }
+                }
+                val renderer = rememberPlayerTransitionGlassRenderer(backdrop,
+                    active = transitioning.value, isDark = isDark)
+                val coordinates = remember { mutableStateOf<LayoutCoordinates?>(null) }
+                Box(Modifier.size(280.dp, 400.dp).testTag("retainedPlayerMaterial")) {
+                    if (!transitioning.value) {
+                        GlassSurface(
+                            modifier = Modifier.align(Alignment.Center).size(280.dp, sourceHeight),
+                            backdrop = backdrop,
+                            shape = Capsule(),
+                            style = GlassSurfaceStyle.Navigation,
+                        ) {}
+                    } else {
+                        Canvas(Modifier.size(280.dp, 400.dp)
+                            .onGloballyPositioned { coordinates.value = it }) {
+                            val canvasCoordinates = coordinates.value?.takeIf { it.isAttached } ?: return@Canvas
+                            val height = panelHeight.value.toPx()
+                            val bounds = Rect(0f, (size.height - height) / 2f,
+                                size.width, (size.height + height) / 2f)
+                            renderer.material.draw(
+                                scope = this,
+                                coordinates = canvasCoordinates,
+                                viewport = Rect(canvasCoordinates.positionInRoot(), size),
+                                origin = canvasCoordinates.positionInRoot(),
+                                bounds = bounds,
+                                radius = 24.dp.toPx(),
+                                shape = ContinuousRoundedRectangle(24.dp),
+                                tint = defaultGlassColors(isDark).container,
+                                navigationMaterial = true,
+                                isDark = isDark,
+                                highlightAlpha = 1f,
+                                dropShadowAlpha = 1f,
+                                materialReferenceSize = Size(size.width, sourceHeight.toPx()),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        fun tones(image: androidx.compose.ui.graphics.PixelMap) =
+            (image.width / 4 until image.width * 3 / 4).map { x ->
+                val color = image[x, image.height / 2]
+                (color.red + color.green + color.blue) / 3f
+            }
+        fun edgeTones(image: androidx.compose.ui.graphics.PixelMap, height: androidx.compose.ui.unit.Dp): List<Float> {
+            val scale = image.width / 280f
+            val top = (image.height - height.value * scale) / 2f
+            val bottom = top + height.value * scale
+            return listOf(top + 4f * scale, bottom - 4f * scale).flatMap { y ->
+                (image.width / 4 until image.width * 3 / 4).map { x ->
+                    val color = image[x, y.toInt()]
+                    (color.red + color.green + color.blue) / 3f
+                }
+            }
+        }
+        listOf(false to 48.dp, true to 48.dp, false to 64.dp, true to 64.dp).forEach { case ->
+            compose.runOnIdle { scenario.value = case; transitioning.value = false }
+            val referenceImage = compose.onNodeWithTag("retainedPlayerMaterial").captureToImage().toPixelMap()
+            val reference = tones(referenceImage)
+            val referenceEdges = edgeTones(referenceImage, case.second)
+            listOf(case.second, case.second + 1.dp, 160.dp, 360.dp).forEach { height ->
+                compose.runOnIdle { panelHeight.value = height; transitioning.value = true }
+                val actualImage = compose.onNodeWithTag("retainedPlayerMaterial").captureToImage().toPixelMap()
+                val actual = tones(actualImage)
+                val label = "$case at $height must retain the native bar's complete material"
+                assertEquals(label, reference.average(), actual.average(), 0.04)
+                assertEquals(label, reference.max() - reference.min(), actual.max() - actual.min(), 0.06f)
+                if (height <= case.second + 1.dp) {
+                    val actualEdges = edgeTones(actualImage, height)
+                    val error = referenceEdges.zip(actualEdges) { expected, value ->
+                        kotlin.math.abs(expected - value)
+                    }.average()
+                    assertTrue("Straight stripes must not shift sideways at takeover: $label, error=$error", error < 0.06)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun playerPressLightMatchesTheNativePressedBarBeforeAndAfterPressScaling() {
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 36)
+        val scenario = mutableStateOf(false to false)
+        val press = GlassPressHighlight(0.35f, Offset(0.4f, 0.6f),
+            glowProgress = 0.9f, dissipationProgress = 0.15f)
+        compose.setContent {
+            val (isDark, scaled) = scenario.value
+            val backing = if (isDark) Color(0xFF304860) else Color(0xFF808080)
+            val native = remember { io.github.neoruaa.glasmio.glass.PressHighlightRenderer() }
+            val transition = rememberPlayerTransitionGlassRenderer(emptyBackdrop(), active = false, isDark = isDark)
+            Column {
+                Canvas(Modifier.size(336.dp, 112.dp).testTag("nativePlayerPress")) {
+                    drawRect(backing)
+                    val nominal = Size(280.dp.toPx(), 48.dp.toPx())
+                    val inset = 24.dp.toPx()
+                    withTransform({
+                        translate(inset, inset)
+                        scale(if (scaled) 1.05f else 1f, if (scaled) 1.33f else 1f, Offset.Zero)
+                    }) {
+                        native.draw(this, press.glowProgress,
+                            Offset(nominal.width * press.position.x, nominal.height * press.position.y),
+                            sourceBounds = Rect(Offset.Zero, nominal), isDark = isDark,
+                            dissipationProgress = press.dissipationProgress)
+                    }
+                }
+                Canvas(Modifier.size(336.dp, 112.dp).testTag("transitionPlayerPress")) {
+                    drawRect(backing)
+                    val nominal = Size(280.dp.toPx(), 48.dp.toPx())
+                    val visual = Size(nominal.width * if (scaled) 1.05f else 1f,
+                        nominal.height * if (scaled) 1.33f else 1f)
+                    val source = Rect(Offset(24.dp.toPx(), 24.dp.toPx()), visual)
+                    transition.drawWithPressLight(
+                        scope = this,
+                        highlight = press,
+                        source = source,
+                        sourceLayoutSize = nominal,
+                        bounds = source,
+                        shape = ContinuousRoundedRectangle((visual.height / 2f).toDp()),
+                        isDark = isDark,
+                    ) { drawRect(backing) }
+                }
+            }
+        }
+        listOf(false to false, false to true, true to false, true to true).forEach { case ->
+            compose.runOnIdle { scenario.value = case }
+            val native = compose.onNodeWithTag("nativePlayerPress").captureToImage().toPixelMap()
+            val transition = compose.onNodeWithTag("transitionPlayerPress").captureToImage().toPixelMap()
+            val scale = native.width / 336f
+            listOf(0.2f, 0.4f, 0.6f, 0.8f).forEach { fraction ->
+                val x = ((24f + 280f * fraction * if (case.second) 1.05f else 1f) * scale).toInt()
+                val y = ((24f + 24f * if (case.second) 1.33f else 1f) * scale).toInt()
+                val expected = native[x, y]
+                val actual = transition[x, y]
+                val label = "$case at $fraction must keep the native press brightness"
+                assertEquals(label, expected.red, actual.red, 2f / 255f)
+                assertEquals(label, expected.green, actual.green, 2f / 255f)
+                assertEquals(label, expected.blue, actual.blue, 2f / 255f)
             }
         }
     }
@@ -1723,7 +2338,7 @@ class GlassBottomBarInteractionTest {
     fun openingPlayerSettlesInterruptedMiniNavigationWithoutResumingItAfterReturn() {
         val compact = mutableStateOf(false)
         lateinit var sheet: GlasmioBottomSheetState
-        lateinit var progress: State<Float>
+        lateinit var motion: MiniPlayerChromeMotion
         compose.mainClock.autoAdvance = false
         compose.setContent {
             sheet = rememberGlasmioBottomSheetState(
@@ -1732,24 +2347,28 @@ class GlassBottomBarInteractionTest {
                 expandedBound = 400.dp,
                 initialAnchor = collapsedAnchor,
             )
-            progress = rememberMiniPlayerCompactProgress(compact.value, sheet)
+            motion = rememberMiniPlayerChromeMotion(compact.value, sheet, 63.dp)
         }
         for (target in listOf(true, false)) {
             compose.runOnIdle { compact.value = target }
             compose.mainClock.advanceTimeBy(64)
             compose.runOnIdle {
-                assertTrue("Normal navigation still animates", progress.value > 0f && progress.value < 1f)
+                assertTrue("Normal accessory placement still animates", motion.contentProgress.value > 0f && motion.contentProgress.value < 1f)
                 sheet.expand(tween(400))
             }
             compose.mainClock.advanceTimeByFrame()
             compose.runOnIdle {
-                assertEquals("Opening settles the hidden mini player at its destination", if (target) 1f else 0f, progress.value, 0f)
+                for (progress in listOf(motion.horizontalProgress, motion.verticalProgress, motion.contentProgress)) {
+                    assertEquals("Opening settles every hidden accessory channel", if (target) 1f else 0f, progress.value, 0f)
+                }
                 sheet.collapse(tween(100))
             }
             compose.mainClock.advanceTimeBy(160)
             compose.runOnIdle {
                 assertTrue(sheet.isCollapsed)
-                assertEquals("Returning must not resume interrupted navigation", if (target) 1f else 0f, progress.value, 0f)
+                for (progress in listOf(motion.horizontalProgress, motion.verticalProgress, motion.contentProgress)) {
+                    assertEquals("Returning must not resume interrupted accessory placement", if (target) 1f else 0f, progress.value, 0f)
+                }
             }
         }
     }
@@ -1795,6 +2414,198 @@ class GlassBottomBarInteractionTest {
             layers.updateHost(Rect(8f, 12f, 328f, 412f))
             assertEquals("Host resizing stays observable", IntSize(320, 200), layoutSize.value)
         }
+    }
+
+    @Test
+    fun collapsedMiniPlayerPreservesPressedGlassOverflowAndNavigationMarginHits() {
+        var leftClicks = 0
+        var rightClicks = 0
+        var miniClicks = 0
+        var horizontalSwipes = 0
+        lateinit var activeSheet: GlasmioBottomSheetState
+        compose.setContent {
+            val sheet = rememberGlasmioBottomSheetState(
+                dismissedBound = 0.dp,
+                collapsedBound = 80.dp,
+                expandedBound = 400.dp,
+                initialAnchor = collapsedAnchor,
+            )
+            val layers = rememberPlayerSheetLayers(sheet)
+            activeSheet = sheet
+            CompositionLocalProvider(
+                LocalGlassColors provides defaultGlassColors(true),
+                LocalGlassAppearance provides GlassAppearance(reduceTransparency = true),
+                LocalPlayerSheet provides layers,
+            ) {
+                Box(Modifier.size(320.dp, 400.dp).background(Color.Black).testTag("miniOverflowRoot")) {
+                    Box(Modifier.offset(y = 320.dp).size(56.dp, 48.dp)
+                        .clickable { leftClicks++ }.testTag("miniUnderlayLeft"))
+                    Box(Modifier.offset(x = 264.dp, y = 320.dp).size(56.dp, 48.dp)
+                        .clickable { rightClicks++ }.testTag("miniUnderlayRight"))
+                    GlassSurface(
+                        modifier = Modifier.align(Alignment.TopCenter).offset(y = 160.dp)
+                            .size(160.dp, 48.dp).testTag("miniOverflowReference"),
+                        backdrop = emptyBackdrop(),
+                        navigationSurfaceColor = Color(0xFF888888),
+                        sampleBackdrop = false,
+                        shape = Capsule(),
+                        style = GlassSurfaceStyle.Navigation,
+                        onClick = {},
+                    ) {}
+                    BottomSheet(
+                        state = sheet,
+                        modifier = Modifier.size(320.dp, 400.dp),
+                        collapsedDragHeight = 48.dp,
+                        transitionBackdrop = emptyBackdrop(),
+                        onHorizontalSwipe = { horizontalSwipes++ },
+                        collapsedContent = { gestures ->
+                            Box(Modifier.size(320.dp, 48.dp)) {
+                                GlassSurface(
+                                    modifier = Modifier.align(Alignment.TopCenter).size(160.dp, 48.dp)
+                                        .then(gestures).testTag("miniOverflowActual")
+                                        .onGloballyPositioned {
+                                            layers.miniBounds = Rect(
+                                                it.positionInRoot(),
+                                                Size(it.size.width.toFloat(), it.size.height.toFloat()),
+                                            )
+                                        },
+                                    backdrop = emptyBackdrop(),
+                                    navigationSurfaceColor = Color(0xFF888888),
+                                    sampleBackdrop = false,
+                                    shape = Capsule(),
+                                    style = GlassSurfaceStyle.Navigation,
+                                    onVisualBoundsChanged = layers::updateMiniPressHighlight,
+                                    onClick = { miniClicks++ },
+                                ) {
+                                    Box(Modifier.size(160.dp, 48.dp).onGloballyPositioned {
+                                        layers.miniLayoutCoordinates = it
+                                    })
+                                }
+                            }
+                        },
+                    ) {}
+                }
+            }
+        }
+        compose.waitForIdle()
+        val root = compose.onNodeWithTag("miniOverflowRoot")
+        val actual = compose.onNodeWithTag("miniOverflowActual")
+        val reference = compose.onNodeWithTag("miniOverflowReference")
+        val rootBounds = root.fetchSemanticsNode().boundsInRoot
+        val actualBounds = actual.fetchSemanticsNode().boundsInRoot.translate(-rootBounds.topLeft)
+        val referenceBounds = reference.fetchSemanticsNode().boundsInRoot.translate(-rootBounds.topLeft)
+        val resting = root.captureToImage().toPixelMap()
+        val margin = (resting.width / 320f * 12f).roundToInt()
+
+        fun assertMatchesReference(label: String, actualImage: PixelMap, referenceImage: PixelMap) {
+            val actualLeft = actualBounds.left.roundToInt()
+            val actualTop = actualBounds.top.roundToInt()
+            val referenceLeft = referenceBounds.left.roundToInt()
+            val referenceTop = referenceBounds.top.roundToInt()
+            var mismatchCount = 0
+            for (y in -margin until actualBounds.height.roundToInt() + margin) {
+                for (x in -margin until actualBounds.width.roundToInt() + margin) {
+                    val pixel = actualImage[actualLeft + x, actualTop + y]
+                    val expected = referenceImage[referenceLeft + x, referenceTop + y]
+                    if (maxOf(abs(pixel.red - expected.red), abs(pixel.green - expected.green),
+                            abs(pixel.blue - expected.blue), abs(pixel.alpha - expected.alpha)) > 2f / 255f) {
+                        mismatchCount++
+                    }
+                }
+            }
+            // Different screen positions can rasterize a few edge pixels differently.
+            assertTrue("$label matches standalone glass through its exterior: $mismatchCount pixels",
+                mismatchCount <= 4)
+        }
+
+        assertMatchesReference("Resting mini player", resting, resting)
+        compose.mainClock.autoAdvance = false
+        val actualPressed = try {
+            actual.performTouchInput { down(center) }
+            compose.mainClock.advanceTimeBy(800)
+            root.captureToImage().toPixelMap()
+        } finally {
+            actual.performTouchInput { up() }
+        }
+        compose.mainClock.advanceTimeBy(800)
+        val referencePressed = try {
+            reference.performTouchInput { down(center) }
+            compose.mainClock.advanceTimeBy(800)
+            root.captureToImage().toPixelMap()
+        } finally {
+            reference.performTouchInput { up() }
+        }
+        assertMatchesReference("Held mini player", actualPressed, referencePressed)
+        var expandedPixels = 0
+        val left = referenceBounds.left.roundToInt()
+        val top = referenceBounds.top.roundToInt()
+        val width = referenceBounds.width.roundToInt()
+        val height = referenceBounds.height.roundToInt()
+        for (y in -margin until height + margin) {
+            for (x in -margin until width + margin) {
+                if (x in 0 until width && y in 0 until height) continue
+                if (abs(referencePressed[left + x, top + y].red - resting[left + x, top + y].red) > 4f / 255f) {
+                    expandedPixels++
+                }
+            }
+        }
+        assertTrue("A held touch visibly enlarges the glass beyond its layout", expandedPixels > 10)
+        compose.mainClock.autoAdvance = true
+        compose.onNodeWithTag("miniUnderlayLeft").performTouchInput { click() }
+        compose.onNodeWithTag("miniUnderlayRight").performTouchInput { click() }
+        compose.runOnIdle {
+            assertEquals("The glass remains clickable", 1, miniClicks)
+            assertEquals("The empty left margin reaches navigation", 1, leftClicks)
+            assertEquals("The empty right margin reaches navigation", 1, rightClicks)
+        }
+        actual.performTouchInput {
+            swipe(Offset(width * 0.8f, height / 2f), Offset(width * 0.2f, height / 2f), 150)
+        }
+        compose.runOnIdle { assertEquals("The glass still handles track swipes", 1, horizontalSwipes) }
+        actual.performTouchInput {
+            swipe(center, center - Offset(0f, height * 3f), 150)
+        }
+        compose.waitForIdle()
+        compose.runOnIdle { assertTrue("Dragging the glass still expands the player", activeSheet.isExpanded) }
+    }
+
+    @Test
+    fun tabletPlayerHandleKeepsTheDragUntilRelease() {
+        lateinit var sheet: GlasmioBottomSheetState
+        compose.setContent {
+            sheet = rememberGlasmioBottomSheetState(
+                dismissedBound = 0.dp,
+                collapsedBound = 80.dp,
+                expandedBound = 400.dp,
+                initialAnchor = expandedAnchor,
+            )
+            CompositionLocalProvider(
+                com.ljyh.mei.ui.local.LocalPlayerConnection provides null,
+                LocalGlassColors provides defaultGlassColors(true),
+                LocalGlassAppearance provides GlassAppearance(reduceTransparency = true),
+                LocalPlayerSheet provides rememberPlayerSheetLayers(sheet),
+            ) {
+                BottomSheet(
+                    state = sheet,
+                    modifier = Modifier.size(320.dp, 400.dp).testTag("tabletPlayer"),
+                    topDragHeight = 96.dp,
+                    transitionBackdrop = emptyBackdrop(),
+                    collapsedContent = {},
+                ) {}
+            }
+        }
+        val root = compose.onNodeWithTag("tabletPlayer")
+        root.performTouchInput {
+            down(Offset(center.x, height * 0.1f))
+            moveTo(center)
+        }
+        compose.waitForIdle()
+        compose.runOnIdle { assertTrue(sheet.isDragging) }
+        root.performTouchInput {
+            moveTo(Offset(center.x, height * 0.8f))
+            up()
+        }
+        compose.runOnIdle { assertTrue(sheet.isCollapsed) }
     }
 
     @Test
@@ -1967,8 +2778,8 @@ class GlassBottomBarInteractionTest {
                                     translate(bounds.topLeft)
                                 }
                                 // A uniform gray sample is unchanged by saturation and blur.
-                                // Keep the former saveLayer/tint/shadow order inside every tile.
-                                clipGlassShape(bounds, radius, shape, path) {
+                                // Keep the former saveLayer/tint/shadow order inside the contour.
+                                clipPath(path) {
                                     val canvas = drawContext.canvas
                                     canvas.saveLayer(bounds, materialPaint)
                                     try {

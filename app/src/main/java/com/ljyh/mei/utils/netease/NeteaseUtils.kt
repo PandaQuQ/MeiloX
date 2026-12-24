@@ -3,7 +3,6 @@ package com.ljyh.mei.utils.netease
 import android.content.Context
 import androidx.datastore.preferences.core.edit
 import com.ljyh.mei.constants.AndroidIdKey
-import com.ljyh.mei.constants.AndroidUserAgent
 import com.ljyh.mei.utils.dataStore
 import com.ljyh.mei.utils.encrypt.encryptId
 import com.ljyh.mei.utils.encrypt.generateRandomMac
@@ -29,18 +28,6 @@ object NeteaseUtils {
             append(HEX_CHARS.random())
         }
     }
-    fun chooseUserAgent(crypto: String, os: String): String {
-        return when (crypto) {
-            "weapi" -> "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36 Edg/124.0.0.0"
-            "linuxapi" -> "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/60.0.3112.90 Safari/537.36"
-            else -> when (os) {
-                "android" -> AndroidUserAgent
-                "iphone" -> "NeteaseMusic 9.0.90/5038 (iPhone; iOS 16.2; zh_CN)"
-                else -> "Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Safari/537.36 Chrome/91.0.4472.164 NeteaseMusicDesktop/3.0.18.203152"
-            }
-        }
-    }
-
     fun getAndroidId(): String = Base64.encode(
         "null\t${generateRandomMac()}\t${getRandomHex()}\t${getRandomHex()}".toByteArray(),
         url = true

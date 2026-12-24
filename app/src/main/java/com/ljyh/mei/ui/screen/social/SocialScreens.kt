@@ -1,12 +1,12 @@
 package com.ljyh.mei.ui.screen.social
 
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCanvasBackdrop
+import com.kyant.shapes.Capsule
 import androidx.compose.foundation.layout.ime
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,13 +28,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,23 +42,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Paint
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.drawOutline
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -72,27 +59,40 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
+import coil3.compose.AsyncImagePainter
+import coil3.compose.rememberAsyncImagePainter
+import coil3.memory.MemoryCache
+import coil3.request.ImageRequest
+import coil3.request.crossfade
+import coil3.toBitmap
 import com.kyant.capsule.ContinuousRoundedRectangle
 import com.ljyh.mei.R
-import com.ljyh.mei.constants.UserIdKey
-import com.ljyh.mei.data.model.MediaMetadata
-import com.ljyh.mei.data.model.melox.MessageContact
-import com.ljyh.mei.data.model.melox.PrivateConversation
-import com.ljyh.mei.data.model.melox.ShareResource
+import com.ljyh.mei.source.shared.SourcePrivateConversation as PrivateConversation
+import com.ljyh.mei.source.shared.SourceShareResource as ShareResource
 import com.ljyh.mei.data.model.melox.ShareResourceKind
 import com.ljyh.mei.data.model.toMediaItem
 import com.ljyh.mei.playback.queue.ListQueue
+import com.ljyh.mei.ui.component.AutomaticPagination
+import com.ljyh.mei.ui.component.MeiloXProgressIndicator
 import io.github.neoruaa.glasmio.ui.GlasmioButton
 import io.github.neoruaa.glasmio.glass.GlassEmphasis
 import io.github.neoruaa.glasmio.ui.GlasmioIconButton
 import io.github.neoruaa.glasmio.glass.GlassSurface
 import io.github.neoruaa.glasmio.glass.GlassSurfaceStyle
+import io.github.neoruaa.glasmio.glass.rememberSharedGlassBackdrop
+import io.github.neoruaa.glasmio.glass.trackBackdropPosition
 import io.github.neoruaa.glasmio.ui.GlasmioListRow
-import io.github.neoruaa.glasmio.ui.GlasmioMenuItem
-import io.github.neoruaa.glasmio.scaffold.GlasmioPinnedListPage
-import io.github.neoruaa.glasmio.scaffold.GlasmioPinnedPage
-import io.github.neoruaa.glasmio.ui.GlasmioMenu
+import io.github.neoruaa.glasmio.ui.GlasmioCascadingMenuItem
+import io.github.neoruaa.glasmio.ui.GlasmioMessageContextMenu
+import io.github.neoruaa.glasmio.ui.GlasmioMessageBubble
+import io.github.neoruaa.glasmio.ui.MessageBubbleDefaults
+import com.ljyh.mei.ui.navigation.meiloxHeaderAction
+import com.ljyh.mei.ui.navigation.MeiloXPinnedListPage
+import com.ljyh.mei.ui.navigation.MeiloXPinnedPage
+import io.github.neoruaa.glasmio.scaffold.glasmioAdaptiveContent
+import io.github.neoruaa.glasmio.scaffold.glasmioHorizontalContentPadding
 import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.core.LocalGlassColors
 import io.github.neoruaa.glasmio.core.LocalGlassDimensions
@@ -103,10 +103,10 @@ import com.ljyh.mei.ui.local.LocalPlayerAwareWindowInsets
 import com.ljyh.mei.ui.local.LocalPlayerConnection
 import com.ljyh.mei.ui.screen.Screen
 import com.ljyh.mei.ui.screen.main.library.component.groupedLazyItems
-import com.ljyh.mei.utils.rememberPreference
 import com.ljyh.mei.utils.setClipboard
+import android.net.Uri
+import com.ljyh.mei.ui.screen.source.navigateSourceContent
 import java.text.SimpleDateFormat
-import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -114,45 +114,47 @@ import java.util.Locale
 fun ConversationsScreen(
     viewModel: ConversationsViewModel = hiltViewModel(),
     officialMessages: Boolean = false,
+    providerId: String? = null,
 ) {
     val state by viewModel.state.collectAsState()
     val navController = LocalNavController.current
-    val currentUserId by rememberPreference(UserIdKey, "")
-    val currentUser = currentUserId.toLongOrNull() ?: 0L
+    val currentUser = state.currentUserId
     val insets = LocalPlayerAwareWindowInsets.current.asPaddingValues()
-    LifecycleResumeEffect(officialMessages) {
-        viewModel.load(officialMessages)
+    LifecycleResumeEffect(officialMessages, providerId) {
+        viewModel.load(officialMessages, providerId)
         onPauseOrDispose {}
     }
 
-    GlasmioPinnedListPage(
+    MeiloXPinnedListPage(
         title = stringResource(if (officialMessages) R.string.official_messages else R.string.private_messages),
         onNavigateBack = navController::navigateUp,
         bottomPadding = insets.calculateBottomPadding(),
         verticalArrangement = Arrangement.spacedBy(0.dp),
         actions = {
-            if (!officialMessages) {
-                GlasmioIconButton(onClick = { Screen.MessageContacts.navigate(navController) }) {
-                    SfIcon("person.crop.circle.badge.plus", stringResource(R.string.message_start))
-                }
-            }
-            GlasmioIconButton(viewModel::refresh) {
-                SfIcon(SfSymbol.ArrowClockwise, stringResource(R.string.refresh))
+            val owner = state.providerId
+            val composeAction = if (!officialMessages && owner != null) listOf(meiloxHeaderAction(
+                "compose", stringResource(R.string.message_start), { Screen.MessageContacts.navigate(navController) { addQuery("providerId", Uri.encode(owner)) } },
+            ) { SfIcon("person.crop.circle.badge.plus", null) }) else emptyList()
+            composeAction + meiloxHeaderAction("refresh", stringResource(R.string.refresh), viewModel::refresh) {
+                SfIcon(SfSymbol.ArrowClockwise, null)
             }
         },
     ) {
         if (state.isLoading && state.conversations.isEmpty()) {
-            item { Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() } }
+            item { Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) { MeiloXProgressIndicator() } }
         }
-        state.error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
+        state.error?.let { error ->
+            item { Text(error.ifBlank { stringResource(R.string.load_failed) }, color = MaterialTheme.colorScheme.error) }
+        }
         privateConversationItems(
             conversations = state.conversations,
             currentUserId = currentUser,
-            officialMessages = officialMessages,
-            onOfficialGroupClick = { Screen.OfficialMessages.navigate(navController) },
+            onOfficialGroupClick = { Screen.OfficialMessages.navigate(navController) { state.providerId?.let { addQuery("providerId", Uri.encode(it)) } } },
             onConversationClick = { userId ->
+                viewModel.markRead(userId)
                 Screen.PrivateConversation.navigate(navController) {
-                    addPath(userId.toString())
+                    addPath(Uri.encode(userId))
+                    state.providerId?.let { addQuery("providerId", Uri.encode(it)) }
                 }
             },
         )
@@ -165,18 +167,26 @@ fun ConversationsScreen(
                 )
             }
         }
-        if (state.hasMore) {
+        if (officialMessages && !state.isLoading && state.error == null && state.nextTime != null) {
             item(key = "load-more-conversations") {
-                if (state.error == null) {
-                    LaunchedEffect(state.conversations.size) { viewModel.loadMore() }
-                }
-                Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                    if (state.isLoadingMore) {
-                        CircularProgressIndicator(Modifier.size(24.dp))
-                    } else {
+                val loadMoreError = state.loadMoreError
+                if (loadMoreError != null) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(loadMoreError.ifBlank { stringResource(R.string.load_failed) }, color = MaterialTheme.colorScheme.error)
                         GlasmioButton(onClick = viewModel::loadMore) {
-                            Text(stringResource(R.string.message_load_more))
+                            Text(stringResource(R.string.retry))
                         }
+                    }
+                } else {
+                    if (!state.isLoadingMore) {
+                        AutomaticPagination(state.providerId to state.nextTime, viewModel::loadMore)
+                    }
+                    Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+                        MeiloXProgressIndicator(size = 24.dp)
                     }
                 }
             }
@@ -186,22 +196,17 @@ fun ConversationsScreen(
 
 internal fun LazyListScope.privateConversationItems(
     conversations: List<PrivateConversation>,
-    currentUserId: Long,
-    onConversationClick: (Long) -> Unit,
+    currentUserId: String,
+    onConversationClick: (String) -> Unit,
     onOfficialGroupClick: () -> Unit = {},
-    officialMessages: Boolean = false,
 ) {
     groupedLazyItems(
-        items = conversations.sortedByDescending(PrivateConversation::isOfficialGroup),
+        items = conversations,
         key = { "private-conversation-${it.id}" },
         contentType = "private-conversation",
         firstItemTopPadding = 10.dp,
     ) { conversation, index ->
         val participant = conversation.participant(currentUserId)
-        if (officialMessages) {
-            OfficialConversationRow(conversation, participant) { onConversationClick(participant.id) }
-            return@groupedLazyItems
-        }
         GlasmioListRow(
             title = if (conversation.isOfficialGroup) {
                 stringResource(R.string.official_messages)
@@ -209,14 +214,9 @@ internal fun LazyListScope.privateConversationItems(
             subtitle = conversation.summary,
             leading = {
                 if (conversation.isOfficialGroup) {
-                    OfficialMessagesAvatar(participant.avatarUrl)
+                    OfficialMessagesAvatar()
                 } else {
-                    AsyncImage(
-                        model = participant.avatarUrl,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.size(44.dp).clip(ContinuousRoundedRectangle(50)),
-                    )
+                    ConversationAvatar(participant.avatarUrl)
                 }
             },
             trailing = if (conversation.unreadCount > 0) {
@@ -248,85 +248,69 @@ internal fun LazyListScope.privateConversationItems(
 }
 
 @Composable
-private fun OfficialConversationRow(
-    conversation: PrivateConversation,
-    participant: MessageContact,
-    onClick: () -> Unit,
-) {
-    val colors = LocalGlassColors.current
-    Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
+private fun ConversationAvatar(avatarUrl: String?) {
+    val context = LocalContext.current
+    val avatarSizePx = with(LocalDensity.current) { 44.dp.roundToPx() }
+    val cacheKey = avatarUrl?.takeIf(String::isNotBlank)
+    val initialPainter = remember(context, cacheKey) {
+        cacheKey?.let { key ->
+            val memoryCache = SingletonImageLoader.get(context).memoryCache
+            val entry = memoryCache?.get(MemoryCache.Key(key))
+                ?: memoryCache?.keys?.firstOrNull { it.key == key }?.let(memoryCache::get)
+            entry?.image?.toBitmap()?.asImageBitmap()?.let(::BitmapPainter)
+        }
+    }
+    var stablePainter by remember { mutableStateOf<Painter?>(initialPainter) }
+    if (cacheKey == null) {
+        if (stablePainter != null) stablePainter = null
+    } else if (initialPainter != null && stablePainter == null) {
+        stablePainter = initialPainter
+    }
+    val avatarRequest = remember(context, cacheKey, avatarSizePx) {
+        ImageRequest.Builder(context)
+            .data(cacheKey)
+            .size(avatarSizePx)
+            .memoryCacheKey(cacheKey)
+            .placeholderMemoryCacheKey(cacheKey)
+            .crossfade(false)
+            .build()
+    }
+    val painter = rememberAsyncImagePainter(
+        model = avatarRequest,
+        contentScale = ContentScale.Crop,
+    )
+    val painterState by painter.state.collectAsState()
+    val resolvedPainter = when (val current = painterState) {
+        is AsyncImagePainter.State.Success -> {
+            SideEffect { stablePainter = current.painter }
+            current.painter
+        }
+        is AsyncImagePainter.State.Loading, is AsyncImagePainter.State.Error -> stablePainter ?: initialPainter
+        AsyncImagePainter.State.Empty -> if (cacheKey == null) null else stablePainter ?: initialPainter
+    }
+    Box(
+        Modifier
+            .size(44.dp)
+            .clip(ContinuousRoundedRectangle(50))
+            .background(LocalGlassColors.current.elevatedBackground),
     ) {
-        Box(Modifier.size(48.dp)) {
-            AsyncImage(
-                model = participant.avatarUrl,
+        resolvedPainter?.let {
+            Image(
+                painter = it,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.matchParentSize().clip(CircleShape),
+                modifier = Modifier.fillMaxSize(),
             )
-            participant.avatarBadgeUrl?.let { badgeUrl ->
-                AsyncImage(
-                    model = badgeUrl,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp).align(Alignment.BottomEnd),
-                )
-            }
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    participant.displayName,
-                    Modifier.weight(1f),
-                    style = IosTypography.body,
-                    color = colors.content,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (conversation.lastMessageTime > 0) {
-                    Text(
-                        formatConversationTime(conversation.lastMessageTime),
-                        style = IosTypography.caption,
-                        color = colors.tertiaryContent,
-                        maxLines = 1,
-                    )
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    conversation.summary,
-                    Modifier.weight(1f),
-                    style = IosTypography.subheadline,
-                    color = colors.secondaryContent,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (conversation.unreadCount > 0) {
-                    Box(Modifier.size(8.dp).background(colors.destructive, CircleShape))
-                }
-            }
         }
     }
-}
-
-private fun formatConversationTime(timestamp: Long): String {
-    val time = Calendar.getInstance().apply { timeInMillis = timestamp }
-    val now = Calendar.getInstance()
-    val sameYear = time.get(Calendar.YEAR) == now.get(Calendar.YEAR)
-    val pattern = when {
-        sameYear && time.get(Calendar.DAY_OF_YEAR) == now.get(Calendar.DAY_OF_YEAR) -> "HH:mm"
-        sameYear -> "M/d"
-        else -> "yyyy/M/d"
-    }
-    return SimpleDateFormat(pattern, Locale.getDefault()).format(Date(timestamp))
 }
 
 @Composable
-fun MessageContactsScreen(viewModel: MessageContactsViewModel = hiltViewModel()) {
+fun MessageContactsScreen(viewModel: MessageContactsViewModel = hiltViewModel(), providerId: String? = null) {
     val state by viewModel.state.collectAsState()
     val navController = LocalNavController.current
     val insets = LocalPlayerAwareWindowInsets.current.asPaddingValues()
+    LaunchedEffect(providerId) { viewModel.open(providerId) }
     var query by remember { mutableStateOf("") }
     val filtered = remember(query, state.contacts) {
         val value = query.trim()
@@ -335,15 +319,15 @@ fun MessageContactsScreen(viewModel: MessageContactsViewModel = hiltViewModel())
         }
     }
 
-    GlasmioPinnedListPage(
+    MeiloXPinnedListPage(
         title = stringResource(R.string.message_start),
         onNavigateBack = navController::navigateUp,
         bottomPadding = insets.calculateBottomPadding(),
         verticalArrangement = Arrangement.spacedBy(0.dp),
         actions = {
-            GlasmioIconButton(viewModel::refresh) {
-                SfIcon(SfSymbol.ArrowClockwise, stringResource(R.string.refresh))
-            }
+            listOf(meiloxHeaderAction("refresh", stringResource(R.string.refresh), viewModel::refresh) {
+                SfIcon(SfSymbol.ArrowClockwise, null)
+            })
         },
     ) {
         item {
@@ -374,7 +358,7 @@ fun MessageContactsScreen(viewModel: MessageContactsViewModel = hiltViewModel())
         if (state.isLoading && state.contacts.isEmpty()) {
             item {
                 Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
+                    MeiloXProgressIndicator()
                 }
             }
         }
@@ -402,7 +386,8 @@ fun MessageContactsScreen(viewModel: MessageContactsViewModel = hiltViewModel())
                 showTopSeparator = index > 0,
                 onClick = {
                     Screen.PrivateConversation.navigate(navController) {
-                        addPath(contact.id.toString())
+                        addPath(Uri.encode(contact.id))
+                        state.providerId?.let { addQuery("providerId", Uri.encode(it)) }
                     }
                 },
             )
@@ -411,15 +396,15 @@ fun MessageContactsScreen(viewModel: MessageContactsViewModel = hiltViewModel())
 }
 
 @Composable
-fun ConversationScreen(userId: Long, viewModel: ConversationViewModel = hiltViewModel()) {
+fun ConversationScreen(userId: String, viewModel: ConversationViewModel = hiltViewModel(), providerId: String? = null) {
     val state by viewModel.state.collectAsState()
     val navController = LocalNavController.current
     val playerConnection = LocalPlayerConnection.current
     val context = LocalContext.current
-    val currentUserId by rememberPreference(UserIdKey, "")
-    val currentUser = currentUserId.toLongOrNull() ?: 0L
+    val copyContentLabel = stringResource(R.string.message_copy_content)
+    val currentUser = state.currentUserId
     val insets = LocalPlayerAwareWindowInsets.current.asPaddingValues()
-    var draft by remember { mutableStateOf("") }
+    val draft = state.draft.takeIf { state.userId == userId }.orEmpty()
     val defaultComposerHeight = LocalGlassDimensions.current.controlHeight
     var composerHeight by remember(defaultComposerHeight) { mutableStateOf(defaultComposerHeight) }
     val density = LocalDensity.current
@@ -433,21 +418,8 @@ fun ConversationScreen(userId: Long, viewModel: ConversationViewModel = hiltView
             message to label
         }
     }
-    var contextMenuMessageId by remember { mutableStateOf<Long?>(null) }
-    var contextMenuBounds by remember { mutableStateOf<Rect?>(null) }
-    val scrimAlpha by animateFloatAsState(
-        targetValue = if (contextMenuMessageId == null) {
-            0f
-        } else if (LocalGlassColors.current.isDark) {
-            0.20f
-        } else {
-            0.08f
-        },
-        animationSpec = spring(dampingRatio = 0.82f, stiffness = 360f),
-        label = "messageContextMenuScrim",
-    )
-    LaunchedEffect(userId) { viewModel.load(userId) }
-    val send = { viewModel.send(draft) { draft = "" } }
+    LaunchedEffect(userId, providerId) { viewModel.load(userId, providerId) }
+    val send = viewModel::send
     val participantName = remember(state.messages, currentUser) {
         state.messages.asSequence()
             .mapNotNull { message ->
@@ -460,6 +432,9 @@ fun ConversationScreen(userId: Long, viewModel: ConversationViewModel = hiltView
     val bottomPadding = maxOf(insets.calculateBottomPadding(), keyboardBottom)
     val conversationBackdrop = rememberLayerBackdrop()
     val pageBackground = LocalGlassColors.current.groupedBackground
+    // Use the floating search's canvas-plus-live-page source without recording the composer.
+    val baseBackdrop = rememberCanvasBackdrop { drawRect(pageBackground) }
+    val composerBackdrop = rememberSharedGlassBackdrop(baseBackdrop, conversationBackdrop)
 
     LaunchedEffect(
         userId,
@@ -478,24 +453,32 @@ fun ConversationScreen(userId: Long, viewModel: ConversationViewModel = hiltView
         }
     }
 
-    GlasmioPinnedPage(
-        title = participantName ?: stringResource(R.string.private_conversation),
-        bottomPadding = bottomPadding,
-        onNavigateBack = navController::navigateUp,
-    ) { contentPadding ->
-        Box(Modifier.fillMaxSize()) {
+    val blurDistancePx = with(density) { 56.dp.toPx() }
+    val topBarBlurProgress by remember(messageListState, blurDistancePx) {
+        derivedStateOf {
+            if (messageListState.firstVisibleItemIndex > 0) 1f
+            else (messageListState.firstVisibleItemScrollOffset / blurDistancePx).coerceIn(0f, 1f)
+        }
+    }
+    Box(Modifier.fillMaxSize()) {
+        MeiloXPinnedPage(
+            title = participantName ?: stringResource(R.string.private_conversation),
+            backgroundColor = pageBackground,
+            topBarBlurProgress = topBarBlurProgress,
+            bottomPadding = bottomPadding + composerHeight,
+            scrollBarState = messageListState,
+            onNavigateBack = navController::navigateUp,
+        ) { contentPadding ->
             LazyColumn(
                 state = messageListState,
                 modifier = Modifier.fillMaxSize()
                     .layerBackdrop(conversationBackdrop)
-                    .background(pageBackground),
+                    .trackBackdropPosition(conversationBackdrop),
                 contentPadding = PaddingValues(
                     start = 16.dp,
                     top = contentPadding.calculateTopPadding() + 12.dp,
                     end = 16.dp,
-                    // Keep the list layer full-screen while preserving the page's bottom safe
-                    // area and the measured floating composer height for the final message.
-                    bottom = contentPadding.calculateBottomPadding() + composerHeight,
+                    bottom = contentPadding.calculateBottomPadding(),
                 ),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -510,38 +493,19 @@ fun ConversationScreen(userId: Long, viewModel: ConversationViewModel = hiltView
                             setClipboard(
                                 context,
                                 message.payload.summary,
-                                context.getString(R.string.message_copy_content),
+                                copyContentLabel,
                             )
                         },
-                        onContextMenuVisibilityChanged = { visible ->
-                            if (visible) {
-                                contextMenuMessageId = message.id
-                            } else if (contextMenuMessageId == message.id) {
-                                contextMenuMessageId = null
-                                contextMenuBounds = null
-                            }
-                        },
-                        onContextMenuBoundsChanged = { bounds ->
-                            if (contextMenuMessageId == message.id) {
-                                contextMenuBounds = bounds
-                            }
-                        },
-                    ) {
+                    ) { openMenu ->
                         message.payload.resource?.let { resource ->
-                            MessageResourceCard(resource, outgoing) {
+                            MessageResourceCard(resource, outgoing, onLongClick = openMenu) {
                                 when (resource.kind) {
                                     ShareResourceKind.Song -> {
-                                        val item = resource.toMediaMetadata().toMediaItem()
-                                        playerConnection?.playQueue(
-                                            ListQueue("private-message", resource.title, listOf(item.mediaId to item)),
-                                        )
+                                        viewModel.playResource(resource) { item ->
+                                            playerConnection?.playQueue(ListQueue("private-message:${resource.ref.providerId}", resource.title, listOf(item.mediaId to item)))
+                                        }
                                     }
-                                    ShareResourceKind.Playlist -> Screen.PlayList.navigate(navController) {
-                                        addPath(resource.id.toString())
-                                    }
-                                    ShareResourceKind.Album -> Screen.Album.navigate(navController) {
-                                        addPath(resource.id.toString())
-                                    }
+                                    ShareResourceKind.Playlist, ShareResourceKind.Album -> navigateSourceContent(navController, resource.ref)
                                 }
                             }
                         }
@@ -559,78 +523,60 @@ fun ConversationScreen(userId: Long, viewModel: ConversationViewModel = hiltView
                     }
                 }
             }
-            state.error?.let { error ->
-                Text(
-                    error,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = bottomPadding + 64.dp),
-                )
-            }
-            Row(
+        }
+        state.error?.let { error ->
+            Text(
+                error,
+                color = MaterialTheme.colorScheme.error,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = bottomPadding + 8.dp)
-                    .onSizeChanged { composerHeight = with(density) { it.height.toDp() } },
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .glasmioAdaptiveContent()
+                    .padding(bottom = bottomPadding + 64.dp),
+            )
+        }
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(glasmioHorizontalContentPadding(PaddingValues(horizontal = 20.dp)))
+                .padding(bottom = bottomPadding + 8.dp)
+                .onSizeChanged { composerHeight = with(density) { it.height.toDp() } },
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            GlassSurface(
+                modifier = Modifier.weight(1f),
+                shape = Capsule(),
+                style = GlassSurfaceStyle.Navigation,
+                backdrop = composerBackdrop,
             ) {
-                GlassSurface(
-                    modifier = Modifier.weight(1f),
-                    shape = ContinuousRoundedRectangle(50),
-                    style = GlassSurfaceStyle.Navigation,
-                    backdrop = conversationBackdrop,
-                ) {
-                    BasicTextField(
-                        value = draft,
-                        onValueChange = { draft = it },
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp),
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                        keyboardActions = KeyboardActions(onSend = { send() }),
-                        decorationBox = { inner ->
-                            if (draft.isEmpty()) {
-                                Text(
-                                    stringResource(R.string.message_placeholder),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            inner()
-                        },
-                    )
-                }
-                GlasmioButton(
-                    onClick = send,
-                    enabled = draft.isNotBlank() && !state.isSending,
-                    emphasis = GlassEmphasis.Prominent,
-                    style = GlassSurfaceStyle.Navigation,
-                    backdrop = conversationBackdrop,
-                ) {
-                    Text(stringResource(R.string.send))
-                }
-            }
-            if (scrimAlpha > 0.001f) {
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                        .drawWithContent {
-                            drawContent()
-                            drawRect(Color.Black.copy(alpha = scrimAlpha))
-                            contextMenuBounds?.let { bounds ->
-                                drawRoundRect(
-                                    color = Color.Transparent,
-                                    topLeft = Offset(bounds.left, bounds.top),
-                                    size = Size(bounds.width, bounds.height),
-                                    blendMode = BlendMode.Clear,
-                                )
-                            }
-                        },
+                BasicTextField(
+                    value = draft,
+                    onValueChange = viewModel::updateDraft,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp),
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { send() }),
+                    decorationBox = { inner ->
+                        if (draft.isEmpty()) {
+                            Text(
+                                stringResource(R.string.message_placeholder),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        inner()
+                    },
                 )
+            }
+            GlasmioButton(
+                onClick = send,
+                enabled = draft.isNotBlank() && currentUser.isNotBlank() && !state.isSending,
+                emphasis = GlassEmphasis.Prominent,
+                style = GlassSurfaceStyle.Navigation,
+                backdrop = composerBackdrop,
+            ) {
+                Text(stringResource(R.string.send))
             }
         }
     }
@@ -638,15 +584,13 @@ fun ConversationScreen(userId: Long, viewModel: ConversationViewModel = hiltView
 
 /** iMessage-style bubble with a small trailing tail kept inside its composable bounds. */
 @Composable
-private fun IosMessageBubble(
+internal fun IosMessageBubble(
     outgoing: Boolean,
     modifier: Modifier = Modifier,
     senderLabel: String? = null,
     timeLabel: String? = null,
     onCopy: (() -> Unit)? = null,
-    onContextMenuVisibilityChanged: (Boolean) -> Unit = {},
-    onContextMenuBoundsChanged: (Rect?) -> Unit = {},
-    content: @Composable () -> Unit,
+    content: @Composable (openMenu: (() -> Unit)?) -> Unit,
 ) {
     val colors = LocalGlassColors.current
     val bubbleColor = if (outgoing) {
@@ -657,16 +601,8 @@ private fun IosMessageBubble(
         Color(0xFFE2E2E3)
     }
     val contentColor = if (outgoing || colors.isDark && !outgoing) Color.White else Color.Black
+    val bubbleShape = MessageBubbleDefaults.shape(outgoing)
     var contextMenuExpanded by remember { mutableStateOf(false) }
-    val bubbleScale by animateFloatAsState(
-        targetValue = if (contextMenuExpanded) 1.08f else 1f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 260f),
-        label = "messageBubbleScale",
-    )
-    LaunchedEffect(contextMenuExpanded) {
-        onContextMenuVisibilityChanged(contextMenuExpanded)
-        if (!contextMenuExpanded) onContextMenuBoundsChanged(null)
-    }
     Column(
         modifier = modifier,
         horizontalAlignment = if (outgoing) Alignment.End else Alignment.Start,
@@ -699,130 +635,33 @@ private fun IosMessageBubble(
             contentAlignment = if (outgoing) Alignment.TopEnd else Alignment.TopStart,
         ) {
             @Composable
-            fun BubbleBody(interactionModifier: Modifier = Modifier) {
-                Box(
-                    modifier = Modifier
-                        // Keep the scale layer outside the drawing and padding modifiers so the
-                        // continuous background and tail deform together with the text.
-                        .graphicsLayer {
-                            transformOrigin = TransformOrigin(if (outgoing) 1f else 0f, 0.5f)
-                            scaleX = bubbleScale
-                            scaleY = bubbleScale
-                        }
-                        .widthIn(max = maxWidth * 0.80f)
-                        .drawBehind {
-                        // These coordinates mirror the 24 x 14 dp Figma tail assets. The tail is
-                        // anchored below the body, rather than being folded into its side edge.
-                        val tailWidth = 24.dp.toPx()
-                        val tailHeight = 14.dp.toPx()
-                        val bodyHeight = (size.height - tailHeight).coerceAtLeast(0f)
-                        val originX = if (outgoing) size.width - tailWidth else 0f
-                        val originY = (bodyHeight - 5.dp.toPx()).coerceAtLeast(0f)
-                        val scale = tailWidth / 24f
-                        val radius = 20.dp.toPx().coerceAtMost(bodyHeight / 2f)
-                        val bodyOutline = ContinuousRoundedRectangle(radius).createOutline(
-                            size = Size(size.width, bodyHeight),
-                            layoutDirection = layoutDirection,
-                            density = this,
-                        )
-                        drawContext.canvas.drawOutline(
-                            bodyOutline,
-                            Paint().apply { color = bubbleColor },
-                        )
-                        val mapX: (Float) -> Float = if (outgoing) {
-                            { value -> originX + (24f - value) * scale }
-                        } else {
-                            { value -> originX + value * scale }
-                        }
-                        val tail = Path().apply {
-                            moveTo(mapX(23.1516f), originY + 5.94366f * scale)
-                            cubicTo(
-                                mapX(17.9097f),
-                                originY + 10.1542f * scale,
-                                mapX(14.248f),
-                                originY + 11.6466f * scale,
-                                mapX(8.40167f),
-                                originY + 13.3277f * scale,
-                            )
-                            cubicTo(
-                                mapX(7.79598f),
-                                originY + 13.5019f * scale,
-                                mapX(7.34855f),
-                                originY + 12.7141f * scale,
-                                mapX(7.76663f),
-                                originY + 12.2425f * scale,
-                            )
-                            cubicTo(
-                                mapX(10.0935f),
-                                originY + 9.61793f * scale,
-                                mapX(10.809f),
-                                originY + 6.8757f * scale,
-                                mapX(8.26052f),
-                                originY + 1.29483f * scale,
-                            )
-                            cubicTo(
-                                mapX(8.03929f),
-                                originY + 0.810356f * scale,
-                                mapX(8.49546f),
-                                originY + 0.275628f * scale,
-                                mapX(9.0026f),
-                                originY + 0.438333f * scale,
-                            )
-                            lineTo(mapX(22.9593f), originY + 4.91612f * scale)
-                            cubicTo(
-                                mapX(23.4101f),
-                                originY + 5.06075f * scale,
-                                mapX(23.5207f),
-                                originY + 5.64718f * scale,
-                                mapX(23.1516f),
-                                originY + 5.94366f * scale,
-                            )
-                            close()
-                        }
-                        drawPath(tail, bubbleColor)
-                        }
-                        .padding(horizontal = 13.dp, vertical = 9.dp)
-                        .padding(bottom = 14.dp)
-                        .onGloballyPositioned { coordinates ->
-                            if (contextMenuExpanded) {
-                                onContextMenuBoundsChanged(coordinates.boundsInRoot())
-                            }
-                        }
-                        .then(interactionModifier),
+            fun BubbleBody(openMenu: (() -> Unit)? = null) {
+                GlasmioMessageBubble(
+                    outgoing = outgoing,
+                    color = bubbleColor,
+                    contentColor = contentColor,
+                    modifier = Modifier.widthIn(max = maxWidth * 0.80f),
                 ) {
-                    CompositionLocalProvider(LocalContentColor provides contentColor) {
-                        Column(content = { content() })
-                    }
+                    content(openMenu)
                 }
             }
             if (onCopy == null) {
                 BubbleBody()
             } else {
-                GlasmioMenu(
+                GlasmioMessageContextMenu(
+                    outgoing = outgoing,
                     expanded = contextMenuExpanded,
                     onExpandedChange = { contextMenuExpanded = it },
-                    itemCount = 1,
-                    keepAnchorVisible = true,
-                    forceBelowAnchor = true,
-                    anchor = { openMenu ->
-                        BubbleBody(
-                            Modifier.combinedClickable(
-                                onClick = {},
-                                onLongClick = openMenu,
-                            ),
-                        )
-                    },
-                ) { childBackdrop, close ->
-                    GlasmioMenuItem(
-                        title = stringResource(R.string.message_copy_content),
-                        systemName = "document.on.clipboard",
-                        backdrop = childBackdrop,
-                        onClick = {
-                            onCopy()
-                            close()
-                        },
-                    )
-                }
+                    actions = listOf(
+                        GlasmioCascadingMenuItem(
+                            title = stringResource(R.string.message_copy_content),
+                            systemName = "document.on.clipboard",
+                            onClick = onCopy,
+                        ),
+                    ),
+                    shape = bubbleShape,
+                    anchor = { openMenu -> BubbleBody(openMenu) },
+                )
             }
         }
     }
@@ -838,9 +677,19 @@ private fun formatPrivateMessageTime(timestamp: Long): String {
 }
 
 @Composable
-private fun MessageResourceCard(resource: ShareResource, outgoing: Boolean, onClick: () -> Unit) {
+internal fun MessageResourceCard(
+    resource: ShareResource,
+    outgoing: Boolean,
+    onLongClick: (() -> Unit)? = null,
+    onClick: () -> Unit,
+) {
     Row(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+        modifier = Modifier.fillMaxWidth().combinedClickable(
+            interactionSource = null,
+            indication = null,
+            onLongClick = onLongClick,
+            onClick = onClick,
+        ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         AsyncImage(
@@ -867,14 +716,3 @@ private fun MessageResourceCard(resource: ShareResource, outgoing: Boolean, onCl
         )
     }
 }
-
-private fun ShareResource.toMediaMetadata() = MediaMetadata(
-    id = id,
-    title = title,
-    coverUrl = artworkUrl.orEmpty(),
-    artists = subtitle.orEmpty().split(" / ").filter(String::isNotBlank).map {
-        MediaMetadata.Artist(it.hashCode().toLong(), it)
-    },
-    duration = 0,
-    album = MediaMetadata.Album(0, ""),
-)

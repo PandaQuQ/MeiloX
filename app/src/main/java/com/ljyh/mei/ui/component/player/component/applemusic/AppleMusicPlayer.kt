@@ -1,11 +1,9 @@
 package com.ljyh.mei.ui.component.player.component.applemusic
 
-import android.content.res.Configuration
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.annotation.RequiresApi
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.core.Animatable
@@ -16,6 +14,10 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -38,6 +40,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.MaterialTheme
+import com.ljyh.mei.ui.component.sheet.LocalPlayerSheet
+import com.ljyh.mei.ui.component.player.rememberPlayerSheetPresentation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -55,9 +59,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.foundation.Image
 import com.ljyh.mei.ui.component.player.LocalPlayerArtwork
+import com.ljyh.mei.ui.component.player.PlayerArtworkTransition
 import com.ljyh.mei.ui.component.sheet.playerArtwork
 import com.ljyh.mei.ui.component.sheet.PlayerArtworkGeometry
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -65,9 +72,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.LayerOutsets
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -76,7 +84,6 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -89,18 +96,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.media3.common.util.UnstableApi
-import com.kyant.backdrop.Backdrop
-import com.kyant.backdrop.backdrops.LayerBackdrop
-import com.kyant.backdrop.backdrops.layerBackdrop
+import io.github.neoruaa.glasmio.glass.render.Backdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.LayerBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop
 import com.kyant.capsule.ContinuousRoundedRectangle
 import com.kyant.shapes.Capsule
 import com.ljyh.mei.constants.MiniPlayerHeight
 import com.ljyh.mei.constants.PlayerHorizontalPadding
 import com.ljyh.mei.constants.ThumbnailCornerRadius
-import com.ljyh.mei.ui.component.player.MiniPlayer
+import com.ljyh.mei.ui.component.player.MiniPlayerActions
 import com.ljyh.mei.ui.component.player.component.FluidBackground
 import com.ljyh.mei.ui.component.player.component.LyricScreen
 import com.ljyh.mei.ui.component.player.component.PlayerControlsSection
+import com.ljyh.mei.ui.component.player.component.playerAdditiveLayer
 import com.ljyh.mei.ui.component.player.overlay.PlayerOverlayHandler
 import com.ljyh.mei.ui.component.player.state.PlayerStateContainer
 import com.ljyh.mei.ui.component.sheet.BottomSheet
@@ -108,15 +116,16 @@ import io.github.neoruaa.glasmio.scaffold.GlasmioBottomSheetState
 import io.github.neoruaa.glasmio.scaffold.HorizontalSwipeDirection
 import io.github.neoruaa.glasmio.glass.trackBackdropPosition
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-private enum class AppleMusicPlayerPage { Artwork, Lyrics, Queue }
+internal enum class AppleMusicPlayerPage { Artwork, Lyrics, Queue }
 
 @OptIn(UnstableApi::class)
 @Composable
-fun AppleMusicPlayer(
+internal fun AppleMusicPlayer(
     state: GlasmioBottomSheetState,
     modifier: Modifier = Modifier,
     stateContainer: PlayerStateContainer,
@@ -125,19 +134,19 @@ fun AppleMusicPlayer(
     playerBackgroundBackdrop: LayerBackdrop,
     playerContentBackdrop: LayerBackdrop,
     playerCoverBackdrop: LayerBackdrop,
-    compactMiniPlayerProgress: State<Float>,
+    miniPlayer: @Composable (Modifier, MiniPlayerActions) -> Unit,
     miniPlayerVerticalOffset: () -> Dp,
 ) {
     val density = LocalDensity.current
-    val configuration = LocalConfiguration.current
 
     // --- Apple Music 特定状态 ---
-    var page by remember { mutableStateOf(AppleMusicPlayerPage.Artwork) }
+    var page by stateContainer::phonePage
     val showLyrics = page == AppleMusicPlayerPage.Lyrics
     val showQueue = page == AppleMusicPlayerPage.Queue
     val showDetail = page != AppleMusicPlayerPage.Artwork
-    var lastDetailPage by remember { mutableStateOf(AppleMusicPlayerPage.Lyrics) }
+    val queueEndpointSelected by stateContainer.queueSelected
     var playerBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
+    var playerCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var albumTextCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var headerTextCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var albumRowCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
@@ -151,10 +160,6 @@ fun AppleMusicPlayer(
     var headerTextSize by remember { mutableStateOf(IntSize.Zero) }
     var queueHeaderTextHeightPx by remember { mutableIntStateOf(0) }
     var headerActionsSize by remember { mutableStateOf(IntSize.Zero) }
-
-    LaunchedEffect(page) {
-        if (showDetail) lastDetailPage = page
-    }
 
     DisposableEffect(overlayHandler) {
         val openPlaylist: () -> Unit = { page = AppleMusicPlayerPage.Queue }
@@ -172,8 +177,16 @@ fun AppleMusicPlayer(
     val isDragging by remember { derivedStateOf { stateContainer.isDragging } }
     val lyricLine by remember { derivedStateOf { stateContainer.lyricLine } }
     val isLiked by stateContainer.isLiked
-    val sheetExpanded by remember(state) { derivedStateOf { state.isExpanded } }
-    val sheetContentVisible by remember(state) { derivedStateOf { state.isContentVisible } }
+    val canLike by stateContainer.canLike
+    val sheetLayers = LocalPlayerSheet.current
+    val sheetPresentation = rememberPlayerSheetPresentation(state)
+    val expandPlayer: () -> Unit = { sheetLayers?.expand() }
+    val sheetExpanded by remember(state, sheetLayers) {
+        derivedStateOf { state.isExpanded && sheetLayers?.isTransitioning != true }
+    }
+    val sheetContentVisible by remember(state, sheetLayers) {
+        derivedStateOf { state.isContentVisible || sheetLayers?.isTransitioning == true }
+    }
 
     // --- Apple Music 特定的 LaunchedEffect ---
     BackHandler(enabled = sheetExpanded && showDetail) {
@@ -182,7 +195,7 @@ fun AppleMusicPlayer(
 
 
     // --- Animation & Geometry Calculation ---
-    val lyricAnimFraction = remember { Animatable(0f) }
+    val lyricAnimFraction = remember { Animatable(if (showDetail) 1f else 0f) }
     LaunchedEffect(showDetail, sheetExpanded) {
         // Keep the measured sheet endpoint stable while its shared artwork owns motion.
         if (sheetExpanded) {
@@ -193,8 +206,7 @@ fun AppleMusicPlayer(
         }
     }
 
-    val queueEndpointSelected = if (showDetail) showQueue else lastDetailPage == AppleMusicPlayerPage.Queue
-    val queueHeaderFraction = remember { Animatable(0f) }
+    val queueHeaderFraction = remember { Animatable(if (queueEndpointSelected) 1f else 0f) }
     LaunchedEffect(queueEndpointSelected) {
         val target = if (queueEndpointSelected) 1f else 0f
         if (lyricAnimFraction.value == 0f) queueHeaderFraction.snapTo(target)
@@ -225,6 +237,7 @@ fun AppleMusicPlayer(
         modifier = modifier
             .fillMaxSize()
             .onGloballyPositioned { coordinates ->
+                playerCoordinates = coordinates
                 val bounds = coordinates.boundsInRoot()
                 if (playerBoundsInRoot != bounds) playerBoundsInRoot = bounds
             },
@@ -234,8 +247,7 @@ fun AppleMusicPlayer(
         val maxHeightPx = constraints.maxHeight.toFloat()
 
         // --- 响应式布局判断 ---
-        val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        val isCompactHeight = maxHeightPx < with(density) { 600.dp.toPx() }
+        val isCompactControls = maxHeight < 600.dp
 
         // --- 1. 定义关键尺寸参数 ---
 
@@ -243,14 +255,35 @@ fun AppleMusicPlayer(
         val statusBarTop = with(density) { WindowInsets.statusBars.getTop(this).toFloat() }
         val topSafeArea = (statusBarTop - (playerBoundsInRoot?.top ?: 0f)).coerceAtLeast(0f)
 
-        val bottomControlsHeightDp = if (isCompactHeight || isLandscape) 220.dp else 300.dp
+        val bottomControlsHeightDp = if (isCompactControls) 220.dp else 300.dp
         val bottomControlsHeight = with(density) { bottomControlsHeightDp.toPx() }
-        var controlsHeightPx by remember(screenWidth, maxHeightPx) { mutableIntStateOf(0) }
+        var controlsBaselineHeightPx by remember(screenWidth, maxHeightPx) { mutableIntStateOf(0) }
         var albumRowSize by remember { mutableStateOf(IntSize.Zero) }
-        val measuredControlsHeight = controlsHeightPx.takeIf { it > 0 }?.toFloat() ?: bottomControlsHeight
+        val defaultControlGap = with(density) { AppleMusicDimensions.controlsGap.toPx() }
+        val minimumControlGap = with(density) { AppleMusicDimensions.minimumControlsGap.toPx() }
+        val baselineControlsHeight = controlsBaselineHeightPx.takeIf { it > 0 }?.toFloat() ?: bottomControlsHeight
         val albumInformationHeight = albumRowSize.height.takeIf { it > 0 }?.toFloat()
             ?: with(density) { 42.sp.toPx() }
-        val showAlbumInfo = !isCompactHeight && !isLandscape
+        val showAlbumInfo = !isCompactControls
+        val minTopMargin = with(density) { 16.dp.toPx() }
+        val fmTopInset = 12.dp
+        val artworkTopLimit = topSafeArea + with(density) {
+            maxOf(fmTopInset, AppleMusicDimensions.handleTopInset +
+                AppleMusicDimensions.handleHeight + AppleMusicDimensions.artworkHandleGap).toPx()
+        }
+        val preferredArtworkSize = (maxWidthPx - with(density) {
+            AppleMusicDimensions.artworkInset.toPx() * 2f
+        }).coerceAtLeast(0f)
+        val metadataReservation = if (showAlbumInfo) albumInformationHeight + with(density) {
+            AppleMusicDimensions.albumInfoBottomGap.toPx()
+        } else 0f
+        val controlGap = if (isCompactControls) minimumControlGap else appleMusicControlGap(
+            preferredArtworkSize, artworkTopLimit,
+            maxHeightPx - baselineControlsHeight - metadataReservation - minTopMargin,
+            defaultControlGap, minimumControlGap,
+        )
+        val recoveredControlSpace = if (isCompactControls) 0f else (defaultControlGap - controlGap) * 2f
+        val measuredControlsHeight = baselineControlsHeight - recoveredControlSpace
         val albumTop = appleMusicAlbumInfoTop(
             maxHeightPx, measuredControlsHeight, albumInformationHeight,
             with(density) { AppleMusicDimensions.albumInfoBottomGap.toPx() }, topSafeArea,
@@ -266,22 +299,22 @@ fun AppleMusicPlayer(
         val normalPaddingH = with(density) { (PlayerHorizontalPadding + 24.dp).toPx() }
         val maxAvailableWidth = maxWidthPx - (normalPaddingH * 2)
 
-        val minTopMargin = with(density) { 16.dp.toPx() }
         val availableVerticalSpace = maxHeightPx - bottomControlsHeight - topSafeArea - minTopMargin
 
         val previousSize = min(maxAvailableWidth, availableVerticalSpace.coerceAtLeast(0f)).coerceAtLeast(1f)
 
         val realAvailableHeight = (maxHeightPx - bottomControlsHeight - topSafeArea)
         val verticalBias = (realAvailableHeight - previousSize) / 2
-        val previousTop = topSafeArea + verticalBias.coerceAtLeast(with(density) { 12.dp.toPx() })
+        val previousTop = topSafeArea + verticalBias.coerceAtLeast(with(density) { fmTopInset.toPx() })
 
         val previousStart = (maxWidthPx - previousSize) / 2
         val normalBounds = appleMusicAlbumBounds(
-            Rect(previousStart, previousTop, previousStart + previousSize, previousTop + previousSize),
+            Rect(previousStart, previousTop, previousStart + previousSize,
+                maxOf(previousTop + previousSize, artworkTopLimit + preferredArtworkSize)),
             viewportWidth = maxWidthPx,
             // Flamingo uses 15.dp outer padding plus 9.dp inner padding while playing.
             horizontalInset = with(density) { AppleMusicDimensions.artworkInset.toPx() },
-            topLimit = topSafeArea + with(density) { 12.dp.toPx() },
+            topLimit = artworkTopLimit,
             bottomLimit = if (showAlbumInfo) albumTop - minTopMargin
                 else maxHeightPx - measuredControlsHeight - minTopMargin,
         )
@@ -367,7 +400,7 @@ fun AppleMusicPlayer(
                 stateContainer.playerConnection.player.stop()
                 stateContainer.playerConnection.player.clearMediaItems()
             },
-            onHorizontalSwipe = { direction ->
+            onHorizontalSwipe = if (sheetPresentation.isCollapsed) null else { direction ->
                 if (!sheetExpanded) {
                     when (direction) {
                         HorizontalSwipeDirection.Left -> stateContainer.playerConnection.seekToNext()
@@ -378,22 +411,16 @@ fun AppleMusicPlayer(
             backgroundContent = {
                 FluidBackground(
                     imageUrl = coverUrl,
+                    trackRef = mediaMetadata?.trackRef,
                     beatMeter = stateContainer.playerConnection.service.beatMeter,
                     isPlaying = isPlaying,
                     alpha = 1f,
                     backdrop = playerBackgroundBackdrop,
+                    behindLyrics = showLyrics,
                 )
             },
-            collapsedContent = {
-                MiniPlayer(
-                    // The mini player has no progress indicator, so it does not
-                    // need to subscribe to the expanded player's position clock.
-                    position = 0L,
-                    duration = 0L,
-                    backdrop = collapsedBackdrop,
-                    compactProgress = compactMiniPlayerProgress,
-                    onClick = state::expandSoft,
-                )
+            collapsedContent = { gestures ->
+                miniPlayer(gestures, MiniPlayerActions(onClick = expandPlayer))
             }
         ) {
             Box(
@@ -408,14 +435,13 @@ fun AppleMusicPlayer(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .padding(top = with(density) { topSafeArea.toDp() } + AppleMusicDimensions.handleTopInset)
-                        .size(width = 58.dp, height = 4.dp)
+                        .size(width = 58.dp, height = AppleMusicDimensions.handleHeight)
                         .playerAdditiveBlend()
                         .background(
                             Color.White.copy(alpha = 0.3f),
                             Capsule(),
                         ),
                 )
-
 
                 var progressTrackTopInRoot by remember(screenWidth, maxHeightPx) { mutableStateOf<Float?>(null) }
                 val lyricEntryTranslationY = {
@@ -442,7 +468,7 @@ fun AppleMusicPlayer(
                 ) {
                     Box(Modifier.fillMaxSize()) {
                         AppleMusicDetailPages(
-                            queueSelected = if (showDetail) showQueue else lastDetailPage == AppleMusicPlayerPage.Queue,
+                            queueSelected = queueEndpointSelected,
                             active = showDetail && sheetContentVisible,
                             animate = showDetail && headerInteractive,
                             preloadQueue = sheetExpanded,
@@ -450,7 +476,7 @@ fun AppleMusicPlayer(
                             queue = { active ->
                                 val queueBottom = progressTrackTopInRoot
                                     ?.minus(playerBoundsInRoot?.top ?: 0f)
-                                    ?: (maxHeightPx - controlsHeightPx)
+                                    ?: (maxHeightPx - measuredControlsHeight)
                                 Box(
                                     Modifier.fillMaxWidth()
                                         .absoluteOffset(y = with(density) { headerTop.toDp() })
@@ -499,8 +525,8 @@ fun AppleMusicPlayer(
                                                                 title = metadata.title,
                                                                 subTitle = metadata.artists.joinToString { it.name },
                                                                 isLiked = isLiked,
-                                                                showLikeButton = !metadata.isLocal && !metadata.isPodcast,
-                                                                onLikeClick = { stateContainer.playerViewModel.like(metadata.id.toString()) },
+                                                                showLikeButton = canLike,
+                                                                onLikeClick = { stateContainer.playerViewModel.like(metadata) },
                                                                 onMoreClick = { overlayHandler.showMoreAction() },
                                                                 onTitleClick = {
                                                                     overlayHandler.showAlbumArtist(
@@ -551,7 +577,7 @@ fun AppleMusicPlayer(
                                     lyricData = lyricLine,
                                     active = active,
                                     showSourceBadge = false,
-                                    topFadeHeight = AppleMusicDimensions.lyricTopFade,
+                                    topFadeHeight = 60.dp,
                                     bottomFadeHeight = AppleMusicDimensions.lyricBottomFade,
                                     rendererVerticalPadding = 0.dp,
                                     synchronizeEntryWithParent = true,
@@ -562,7 +588,7 @@ fun AppleMusicPlayer(
                                         appleMusicLyricsControlsFadeRange(
                                             viewportHeight, controlsFadeShift.value, lyricEntryTranslationY(),
                                             controlsTop = (progressTrackTopInRoot?.minus(playerBoundsInRoot?.top ?: 0f)
-                                                ?: (maxHeightPx - controlsHeightPx)) - lyricViewportTop,
+                                                ?: (maxHeightPx - measuredControlsHeight)) - lyricViewportTop,
                                         )
                                     },
                                     playerConnection = stateContainer.playerConnection,
@@ -575,6 +601,8 @@ fun AppleMusicPlayer(
                                     onLongClick = {},
                                     controlsVisible = stateContainer.controlsVisible,
                                     onToggleControls = { stateContainer.controlsVisible = it },
+                                    controlsTapContainer = { playerCoordinates },
+                                    controlsHeightPx = measuredControlsHeight,
                                     controlsAutoHideBlocked = stateContainer.qualityMenuVisible,
                                 )
                             },
@@ -613,8 +641,8 @@ fun AppleMusicPlayer(
                                 title = metadata.title,
                                 subTitle = metadata.artists.joinToString { it.name },
                                 isLiked = isLiked,
-                                showLikeButton = !metadata.isLocal && !metadata.isPodcast,
-                                onLikeClick = { stateContainer.playerViewModel.like(metadata.id.toString()) },
+                                showLikeButton = canLike,
+                                onLikeClick = { stateContainer.playerViewModel.like(metadata) },
                                 onMoreClick = { overlayHandler.showMoreAction() },
                                 onTitleClick = {
                                     overlayHandler.showAlbumArtist(
@@ -660,8 +688,8 @@ fun AppleMusicPlayer(
                             title = metadata.title,
                             subTitle = metadata.artists.joinToString { it.name },
                             isLiked = isLiked,
-                            showLikeButton = !metadata.isLocal && !metadata.isPodcast,
-                            onLikeClick = { stateContainer.playerViewModel.like(metadata.id.toString()) },
+                            showLikeButton = canLike,
+                            onLikeClick = { stateContainer.playerViewModel.like(metadata) },
                             onMoreClick = { overlayHandler.showMoreAction() },
                             onTitleClick = {
                                 overlayHandler.showAlbumArtist(
@@ -724,7 +752,7 @@ fun AppleMusicPlayer(
                             onDispose { progressTrackTopInRoot = null }
                         }
                         Box(Modifier.playerContentFade(controlsAlpha)
-                            .onSizeChanged { controlsHeightPx = it.height }) {
+                            .onSizeChanged { controlsBaselineHeightPx = (it.height + recoveredControlSpace).roundToInt() }) {
                             PlayerControlsSection(
                                 position = { stateContainer.sliderPosition.toLong() },
                                 duration = { stateContainer.duration },
@@ -742,13 +770,17 @@ fun AppleMusicPlayer(
                                 },
                                 onSleepTimerClick = { overlayHandler.showSleepTimer() },
                                 onAddToPlaylistClick = {
-                                    mediaMetadata?.let { overlayHandler.showAddToPlaylist(it.id) }
+                                    mediaMetadata?.let { overlayHandler.showAddToPlaylist(it) }
                                 },
                                 onDownloadClick = {
                                     overlayHandler.handleMoreAction(com.ljyh.mei.ui.model.MoreAction.DOWNLOAD)
                                 },
+                                onCommentClick = {
+                                    overlayHandler.handleMoreAction(com.ljyh.mei.ui.model.MoreAction.COMMENT, mediaMetadata)
+                                },
                                 onMoreClick = { overlayHandler.showMoreAction() },
-                                isCompact = isCompactHeight || isLandscape,
+                                isCompact = isCompactControls,
+                                controlSpacing = with(density) { controlGap.toDp() },
                                 onProgressTrackTopChanged = { progressTrackTopInRoot = it },
                                 onQualityMenuVisibilityChanged = { stateContainer.qualityMenuVisible = it },
                             )
@@ -771,10 +803,10 @@ fun AppleMusicPlayer(
                     .layerBackdrop(playerCoverBackdrop)
                     .trackBackdropPosition(playerCoverBackdrop),
             ) {
-                AnimatedContent(
-                    targetState = coverUrl,
+                PlayerArtworkTransition(
+                    coverUrl = coverUrl,
+                    contentDescription = "Cover",
                     transitionSpec = { appleMusicArtworkTransition() },
-                    label = "CoverTransition",
                     modifier = Modifier
                         .playerArtworkMotion(artworkFrame)
                         .size(with(density) { artworkLayoutSize.toDp() })
@@ -801,7 +833,6 @@ fun AppleMusicPlayer(
                                 val frame = artworkFrame()
                                 with(density) { (frame.shadowElevation * artworkLayoutSize / frame.bounds.width.coerceAtLeast(1f)).toDp() }
                             },
-                            trackContainerTop = { showDetail || lyricAnimFraction.value > 0f },
                         )
                         .playerArtworkAppearance(artworkFrame, artworkOpacity)
                         .then(
@@ -812,19 +843,20 @@ fun AppleMusicPlayer(
                         )
                         .background(MaterialTheme.colorScheme.surfaceVariant)
                 ) { currentCoverUrl ->
-                    if (currentCoverUrl != null) {
-                        val retainedPainter = remember(currentCoverUrl) {
-                            sharedArtwork?.takeIf { it.first == currentCoverUrl }?.second
+                    Box(Modifier.fillMaxSize()) {
+                        if (currentCoverUrl != null) {
+                            val retainedPainter = remember(currentCoverUrl) {
+                                sharedArtwork?.takeIf { it.first == currentCoverUrl }?.second
+                            }
+                            val painter = sharedArtwork?.takeIf { it.first == currentCoverUrl }?.second
+                                ?: retainedPainter
+                            if (painter != null) Image(
+                                painter = painter,
+                                contentDescription = "Cover",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
                         }
-                        val painter = sharedArtwork?.takeIf { it.first == currentCoverUrl }?.second ?: retainedPainter
-                        if (painter != null) Image(
-                            painter = painter,
-                            contentDescription = "Cover",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
-                        ) else Box(Modifier.fillMaxSize())
-                    } else {
-                        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant))
                     }
                 }
             }
@@ -836,13 +868,65 @@ fun AppleMusicPlayer(
 internal fun Modifier.playerArtworkAppearance(
     frame: () -> AppleMusicArtworkFrame,
     opacity: () -> Float,
-): Modifier = graphicsLayer {
-    val current = frame()
-    val scale = (current.bounds.width / size.width.coerceAtLeast(1f)).coerceAtLeast(0.001f)
-    alpha = opacity()
-    shadowElevation = current.shadowElevation / scale
-    shape = ContinuousRoundedRectangle(current.cornerRadius / scale)
-    clip = true
+): Modifier {
+    var cachedShadowHalfPx = Int.MIN_VALUE
+    var cachedShadowShape: Shape = RectangleShape
+    val artworkOutline = Path()
+    var cachedClipHalfPx = Int.MIN_VALUE
+    var cachedClipSize = Size.Unspecified
+    var cachedClipDirection: LayoutDirection? = null
+    return graphicsLayer {
+        val current = frame()
+        val scale = (current.bounds.width / size.width.coerceAtLeast(1f)).coerceAtLeast(0.001f)
+        alpha = opacity()
+        shadowElevation = current.shadowElevation / scale
+        val cornerPx = (current.cornerRadius / scale).coerceAtLeast(0f)
+        val halfPx = (cornerPx * 2f).roundToInt()
+        if (halfPx != cachedShadowHalfPx) {
+            cachedShadowHalfPx = halfPx
+            // Analytic hardware outline avoids per-frame 1172x1511 SW shadow path uploads.
+            cachedShadowShape = RoundedCornerShape(halfPx * 0.5f)
+        }
+        shape = cachedShadowShape
+        clip = false
+    }.graphicsLayer {
+        // Rasterize the continuous clip once at native size. Keep the layer on the
+        // pixel grid and apply fractional placement inside it to avoid a second filter.
+        val bounds = frame().bounds
+        if (bounds.size == size) {
+            translationX = -(bounds.left % 1f)
+            translationY = -(bounds.top % 1f)
+            outsets = LayerOutsets(right = 1.dp, bottom = 1.dp)
+            compositingStrategy = CompositingStrategy.Offscreen
+        }
+    }.drawWithContent {
+        val current = frame()
+        val scale = (current.bounds.width / size.width.coerceAtLeast(1f)).coerceAtLeast(0.001f)
+        val cornerPx = (current.cornerRadius / scale).coerceAtLeast(0f)
+        val halfPx = (cornerPx * 2f).roundToInt()
+        if (cachedClipHalfPx != halfPx ||
+            cachedClipSize != size ||
+            cachedClipDirection != layoutDirection
+        ) {
+            val next = ContinuousRoundedRectangle(halfPx * 0.5f)
+            artworkOutline.rewind()
+            when (val outline = next.createOutline(size, layoutDirection, this)) {
+                is Outline.Rectangle -> artworkOutline.addRect(outline.rect)
+                is Outline.Rounded -> artworkOutline.addRoundRect(outline.roundRect)
+                is Outline.Generic -> artworkOutline.addPath(outline.path)
+            }
+            cachedClipHalfPx = halfPx
+            cachedClipSize = size
+            cachedClipDirection = layoutDirection
+        }
+        // A single contour avoids seams between independently rasterized clips.
+        val offset = if (current.bounds.size == size) current.bounds.topLeft else Offset.Zero
+        translate(offset.x % 1f, offset.y % 1f) {
+            clipPath(artworkOutline) {
+                this@drawWithContent.drawContent()
+            }
+        }
+    }
 }
 
 /** Keep expensive page state alive; only the selected page owns input and clocks. */
@@ -859,7 +943,8 @@ internal fun AppleMusicDetailPages(
     var queuePrepared by remember { mutableStateOf(false) }
     LaunchedEffect(preloadQueue) {
         if (preloadQueue && !queuePrepared) {
-            // Leave the sheet's settling frame free of queue initialization.
+            // Defer hidden queue composition until well after the sheet expansion settles.
+            delay(750L)
             withFrameNanos { }
             queuePrepared = true
         }
@@ -889,14 +974,18 @@ internal fun AppleMusicDetailPages(
             incoming.snapTo(1f)
         }
     }
+    // Non-animated destinations must render the selected page in this composition,
+    // before the effect synchronizes the animation clocks for subsequent switches.
+    val selectedLyricOpacity = rememberUpdatedState(if (queueSelected) 0f else 1f)
+    val selectedQueueOpacity = rememberUpdatedState(if (queueSelected) 1f else 0f)
     Box(modifier) {
         val lyricsActive = active && !queueSelected
-        Box(Modifier.fillMaxSize().playerDetailPage(lyricOpacity.asState(), lyricsActive)) {
+        Box(Modifier.fillMaxSize().playerDetailPage(if (animate) lyricOpacity.asState() else selectedLyricOpacity, lyricsActive)) {
             lyrics(lyricsActive)
         }
         if (queuePrepared || queueSelected) {
             val queueActive = active && queueSelected
-            Box(Modifier.fillMaxSize().playerDetailPage(queueOpacity.asState(), queueActive)) {
+            Box(Modifier.fillMaxSize().playerDetailPage(if (animate) queueOpacity.asState() else selectedQueueOpacity, queueActive)) {
                 queue(queueActive)
             }
         }
@@ -961,14 +1050,11 @@ internal fun Modifier.playerArtworkMotion(
 
 internal fun Modifier.playerContentFade(alpha: State<Float>): Modifier = graphicsLayer {
     this.alpha = alpha.value
-    // Keep descendant Plus blending connected to the background during the fade.
+    // Keep descendant blending connected to the background during the fade.
     compositingStrategy = CompositingStrategy.ModulateAlpha
 }
 
-internal fun Modifier.playerAdditiveBlend(): Modifier = graphicsLayer {
-    blendMode = BlendMode.Plus
-    compositingStrategy = CompositingStrategy.Offscreen
-}
+internal fun Modifier.playerAdditiveBlend(): Modifier = playerAdditiveLayer()
 
 /** Unplace hidden endpoints without changing their measured geometry. */
 private fun Modifier.playerInfoVisibility(visible: Boolean): Modifier =
@@ -987,19 +1073,16 @@ internal fun Modifier.playerInfoMotion(
     fromAlbum: Boolean,
     layerOutsets: LayerOutsets = LayerOutsets.Zero,
     placementOrigin: (() -> Offset)? = null,
-): Modifier = graphicsLayer {
-    val album = albumOrigin()
-    val header = headerOrigin()
-    val offset = appleMusicInfoOffset(
-        album, header, progress.value, fromAlbum,
-        placementOrigin = placementOrigin?.invoke() ?: if (fromAlbum) album else header,
-    )
-    translationX = offset.x
-    translationY = offset.y
-    alpha = opacity.value
-    clip = false
-    // Keep the leading marquee fade inside the additive layer's offscreen buffer.
-    outsets = layerOutsets
-    blendMode = BlendMode.Plus
-    compositingStrategy = CompositingStrategy.Offscreen
-}
+): Modifier = playerAdditiveLayer(
+    opacity = { opacity.value },
+    translation = {
+        val album = albumOrigin()
+        val header = headerOrigin()
+        appleMusicInfoOffset(
+            album, header, progress.value, fromAlbum,
+            placementOrigin = placementOrigin?.invoke() ?: if (fromAlbum) album else header,
+        )
+    },
+    // Include the leading marquee fade in the offscreen buffer.
+    layerOutsets = if (layerOutsets == LayerOutsets.Zero) null else { _ -> layerOutsets },
+)

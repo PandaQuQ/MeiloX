@@ -1,6 +1,6 @@
 package com.ljyh.mei.playback
 
-import android.util.Log
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -8,16 +8,28 @@ import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import com.ljyh.mei.data.model.PLACEHOLDER_URI
+import com.ljyh.mei.data.model.MediaMetadata
 import com.ljyh.mei.data.model.createPlaceholder
 import com.ljyh.mei.data.model.metadata
-import com.ljyh.mei.data.model.api.GetRandomPlaylist
-import com.ljyh.mei.data.model.api.RandomPlaylistData
 import com.ljyh.mei.data.model.toMediaItem
 import com.ljyh.mei.data.model.toMediaMetadata
-import com.ljyh.mei.data.network.api.ApiService
-import com.ljyh.mei.data.network.api.WeApiService
+import com.ljyh.mei.data.model.toSourceTrack
+import com.ljyh.mei.source.api.TrackRefCodec
+import com.ljyh.mei.source.api.Track
+import com.ljyh.mei.source.api.TrackRef
+import com.ljyh.mei.source.api.AlbumRef
+import com.ljyh.mei.source.api.ProviderInstanceId
+import com.ljyh.mei.source.api.ProviderIds
+import com.ljyh.mei.source.api.AccountRevisionCapability
+import com.ljyh.mei.source.api.SourceCapability
+import com.ljyh.mei.source.api.SourceStatus
+import com.ljyh.mei.source.api.SourceException
+import com.ljyh.mei.source.api.SourceErrorCode
+import com.ljyh.mei.source.core.SourceRouter
+import com.ljyh.mei.source.script.SourceArtworkRegistry
 import com.ljyh.mei.playback.queue.Queue
 import com.ljyh.mei.playback.queue.PlaylistQueueSource
+import com.ljyh.mei.playback.queue.SourceContentQueue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -26,35 +38,60 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import timber.log.Timber
+import kotlin.random.Random
 
 @OptIn(UnstableApi::class)
 class PlaybackQueueManager(
     private val player: Player,
-    private val apiService: ApiService,
-    private val weApiService: WeApiService,
+    private val sources: QueueSourceActions,
     private val scope: CoroutineScope,
+    private val sourceRouter: SourceRouter? = null,
     private val serverShuffleAllowed: () -> Boolean = { true },
-    private val radioItemFactory: (com.ljyh.mei.data.model.weapi.Data) -> MediaItem = {
-        it.toMediaMetadata().toMediaItem()
-    },
+    private val radioItemFactory: (Track) -> MediaItem = { it.toMediaMetadata().toMediaItem() },
+    private val shuffleRandom: Random = Random.Default,
+    private val elapsedRealtimeMs: () -> Long = ::defaultElapsedRealtimeMs,
 ) : Player.Listener {
 
     private val TAG = "QueueManager"
     private val _queueState = MutableStateFlow<QueueState>(QueueState.Idle)
     private val loadingIds = mutableMapOf<String, Long>()
+    private val artworkRepairAttempts = object : LinkedHashMap<TrackRef, QueueArtworkRepairKey>(32, .75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<TrackRef, QueueArtworkRepairKey>?) = size > 256
+    }
     private var released = false
     private var activeQueueBuildJob: Job? = null
     private var pendingSimilarGeneration: Long? = null
     private var queueBuildGeneration = 0L
     private var activeFmGeneration: Long? = null
     private var similarFmRequest: SimilarFmRequest? = null
+    private var fmSource: QueueSourceSession? = null
+    private val _privateFmModesAvailable = MutableStateFlow(false)
+    val privateFmModesAvailable = _privateFmModesAvailable.asStateFlow()
+    var fmProviderId: String? = null
+        private set(value) {
+            field = value
+            _privateFmModesAvailable.value = value != null && sources.supportsPrivateFmModes(value)
+        }
+    private val _privateFmMode = MutableStateFlow(PrivateFmMode.DEFAULT)
+    val privateFmMode = _privateFmMode.asStateFlow()
+    private val _privateFmScene = MutableStateFlow<PrivateFmScene?>(null)
+    val privateFmScene = _privateFmScene.asStateFlow()
+    private val _privateFmBusy = MutableStateFlow(false)
+    val privateFmBusy = _privateFmBusy.asStateFlow()
+    private val _privateFmError = MutableStateFlow<String?>(null)
+    val privateFmError = _privateFmError.asStateFlow()
+    private var fmModeRevision = 0L
+    private var pendingModeReplacementRevision: Long? = null
+    private val recentPersonalFmIds = LinkedHashSet<String>()
     val similarFmSourceIds: List<String>?
         get() = similarFmRequest?.sourceIds
     var playlistSource: PlaylistQueueSource? = null
@@ -62,12 +99,42 @@ class PlaybackQueueManager(
     private var serverShuffleJob: Job? = null
     private var serverShuffleGeneration = 0L
     private var serverShuffleRequested = false
+    private var pendingInitialShuffleReset = false
+    private var shuffleDisableNotifications = 0L
     private var cloudShuffleEnabled: Boolean? = null
+    private var localShuffleJob: Job? = null
+    private val cancelledLocalShuffleJobs = mutableListOf<Job>()
+    private var localShuffleGeneration = 0L
+    private var localShufflePreviousState: QueueState? = null
+    private var pendingLocalQueueGeneration: Long? = null
+    private var pendingLocalQueuePreviousState: QueueState? = null
     private var queueSelectionJob: Job? = null
+    private var sourceContentQueue: SourceContentQueue? = null
+    private var sourceContentWindowStart = 0
+    private var sourceContentWindowEnd = 0
+    private val insertedSourceEntries = mutableSetOf<String>()
+    private var firstAppendedEntry: String? = null
+    private var sourceContentPageJob: Job? = null
+    private var sourceShufflePositions: List<Int>? = null
+    private var sourceContentWatchJob: Job? = null
+    private var sourceContentRestoreJob: Job? = null
+    private var pendingSourceContentContext: SourceContentQueueSnapshot? = null
+    private var pendingSourceContentRefs: List<TrackRef>? = null
 
     private val _isShuffleModeEnabled = MutableStateFlow(false)
+    val shuffleModeIntent = _isShuffleModeEnabled.asStateFlow()
+    private val _fmModeActive = MutableStateFlow(false)
+    val fmModeActive = _fmModeActive.asStateFlow()
     var isFmMode = false
-    private var fetchingFmGeneration: Long? = null
+        set(value) {
+            field = value
+            _fmModeActive.value = value
+            if (!value) {
+                fmSource = null
+                fmProviderId = null
+            }
+        }
+    private var fetchingFmRequest: Pair<Long, Long>? = null
     private val _queueAutoplayEnabled = MutableStateFlow(false)
     val queueAutoplayEnabled = _queueAutoplayEnabled.asStateFlow()
     private val _queueAutoplayStartEntryId = MutableStateFlow<String?>(null)
@@ -80,10 +147,19 @@ class PlaybackQueueManager(
         (player as? StableDeckPlayer)?.onQueueEdited = { replaced ->
             cancelServerShuffle()
             queueSelectionJob?.cancel()
+            if (sourceContentQueue != null || pendingSourceContentContext != null) playlistSource = null
+            cancelSourceContentQueue()
             if (replaced) {
                 playlistSource = null
                 _queueAutoplayStartEntryId.value = null
                 queueAutoplayQueueEntryIds = emptyList()
+            }
+        }
+        (player as? StableDeckPlayer)?.onQueueItemsAdded = { additions ->
+            cancelServerShuffle()
+            queueSelectionJob?.cancel()
+            if (sourceContentQueue != null || pendingSourceContentContext != null) {
+                additions.mapNotNullTo(insertedSourceEntries) { it.queueEntryId }
             }
         }
         (player as? StableDeckPlayer)?.onSeekRequested = {
@@ -100,7 +176,8 @@ class PlaybackQueueManager(
                 player.getMediaItemAt(it).queueEntryId == entryId
             } ?: return@launch
             val item = player.getMediaItemAt(index)
-            val hydrated = hydrateQueueItem(item.mediaId to item) ?: return@launch
+            val cached = if (needsMetadataHydration(item)) sourceContentQueue?.cachedMediaItems(setOf(item.mediaId))?.get(item.mediaId) else null
+            val hydrated = hydrateQueueItem(item.mediaId to item, cached) ?: return@launch
             currentCoroutineContext().ensureActive()
             val latestIndex = (0 until player.mediaItemCount).firstOrNull {
                 player.getMediaItemAt(it).queueEntryId == entryId
@@ -117,16 +194,55 @@ class PlaybackQueueManager(
         }
     }
 
+    fun replaceQueueEntryAndPlay(entryId: String, replacement: MediaItem) {
+        cancelPendingSimilarStart()
+        queueSelectionJob?.cancel()
+        queueSelectionJob = scope.launch(Dispatchers.Main) {
+            val index = (0 until player.mediaItemCount).firstOrNull {
+                player.getMediaItemAt(it).queueEntryId == entryId
+            } ?: return@launch
+            val stablePlayer = player as? StableDeckPlayer ?: return@launch
+            stablePlayer.withInternalQueueUpdate {
+                player.replaceMediaItem(index, replacement.withQueueEntryId(entryId))
+                player.seekToDefaultPosition(index)
+                if (player.playbackState == Player.STATE_IDLE) player.prepare()
+                player.playWhenReady = true
+            }
+        }
+    }
+
     fun cancelServerShuffle() {
+        pendingInitialShuffleReset = false
+        cancelLocalShuffle()
         serverShuffleGeneration++
         serverShuffleJob?.cancel()
         serverShuffleJob = null
         serverShuffleRequested = true
     }
 
+    private fun cancelLocalShuffle() {
+        localShuffleGeneration++
+        cancelledLocalShuffleJobs.removeAll { it.isCompleted }
+        localShuffleJob?.let {
+            it.cancel()
+            cancelledLocalShuffleJobs += it
+        }
+        localShuffleJob = null
+        localShufflePreviousState?.let { _queueState.value = it }
+        localShufflePreviousState = null
+        if (pendingLocalQueueGeneration == queueBuildGeneration) {
+            activeQueueBuildJob?.cancel()
+            queueBuildGeneration++
+            pendingLocalQueuePreviousState?.let { _queueState.value = it }
+        }
+        pendingLocalQueueGeneration = null
+        pendingLocalQueuePreviousState = null
+        _isShuffleModeEnabled.value = player.shuffleModeEnabled
+    }
+
     fun restorePlaylistSource(source: PlaylistQueueSource?) {
         cancelServerShuffle()
-        playlistSource = source?.takeIf { it.playlistId > 0 }
+        playlistSource = source?.takeIf { it.supportsShuffle }
     }
 
     fun setCloudShuffleEnabled(enabled: Boolean) {
@@ -136,24 +252,33 @@ class PlaybackQueueManager(
         if (previous == null) {
             // Initial preference delivery must not reshuffle a restored snapshot.
             if (enabled) requestServerShuffle()
+            else if (player.shuffleModeEnabled && sourceContentQueue?.hasNextPage() == true && sourceContentPageJob == null) {
+                requestLocalShuffle()
+            }
             return
         }
+        val shuffleRequested = player.shuffleModeEnabled || _isShuffleModeEnabled.value
         cancelServerShuffle()
         if (enabled) {
             serverShuffleRequested = false
-            requestServerShuffle()
-        } else if (player.shuffleModeEnabled && !isFmMode && serverShuffleAllowed()) {
-            val order = player.playbackOrderIndices()
-            val currentPosition = order.indexOf(player.currentMediaItemIndex)
-            if (currentPosition >= 0) {
-                (player as? StableDeckPlayer)?.setPlaybackOrder(
-                    order.take(currentPosition + 1) + order.drop(currentPosition + 1).shuffled(),
-                )
-            }
+            if (shuffleRequested) setShuffleModeEnabled(true) else requestServerShuffle()
+        } else if (shuffleRequested && !isFmMode && serverShuffleAllowed()) {
+            requestLocalShuffle()
         }
     }
 
     override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+        if (!shuffleModeEnabled) shuffleDisableNotifications++
+        if (shuffleModeEnabled != player.shuffleModeEnabled) {
+            if (!shuffleModeEnabled) pendingInitialShuffleReset = false
+            return
+        }
+        // Reset notifications from a new queue can arrive after its complete shuffle request starts.
+        val initialReset = !shuffleModeEnabled && pendingInitialShuffleReset
+        pendingInitialShuffleReset = false
+        if (initialReset && _isShuffleModeEnabled.value &&
+            (serverShuffleJob?.isActive == true || localShuffleJob?.isActive == true)) return
+        _isShuffleModeEnabled.value = shuffleModeEnabled
         if (!shuffleModeEnabled) {
             cancelServerShuffle()
             serverShuffleRequested = false
@@ -168,93 +293,334 @@ class PlaybackQueueManager(
     }
 
     private fun requestServerShuffle() {
+        val startedAt = elapsedRealtimeMs()
+        if (sourceContentQueue == null && pendingSourceContentContext != null) return
         val source = playlistSource ?: return
+        if (source.providerId != null && sourceContentQueue == null) return
         val stablePlayer = player as? StableDeckPlayer ?: return
-        val seedId = player.currentMediaItem?.mediaId?.toLongOrNull() ?: return
-        if (cloudShuffleEnabled != true || serverShuffleRequested || isFmMode || !player.shuffleModeEnabled ||
-            !serverShuffleAllowed() || source.playlistId <= 0 || seedId <= 0
+        val providerId = source.providerId ?: ProviderIds.NETEASE
+        if (cloudShuffleEnabled != true || serverShuffleRequested || isFmMode ||
+            !player.shuffleModeEnabled && !_isShuffleModeEnabled.value ||
+            !serverShuffleAllowed() || !source.supportsShuffle
         ) return
+        if (cloudShuffleSeed(providerId) == null) {
+            if (!player.shuffleModeEnabled) requestLocalShuffle()
+            return
+        }
         serverShuffleRequested = true
         val generation = ++serverShuffleGeneration
+        val contentQueue = sourceContentQueue
+        var orderBeforeRequest = currentShuffleOrderEntries()
+        var prefixBeforeRequest = protectedPlaybackEntries(orderBeforeRequest)
+        Timber.tag("SourceShuffle").d("stage=request elapsedMs=%d count=%d", elapsedRealtimeMs() - startedAt, player.mediaItemCount)
         serverShuffleJob = scope.launch(Dispatchers.Main) {
+            var localPrepared = false
+            var uniformPrepared = false
             try {
-                val data = fetchCloudShuffleOrNull {
-                    apiService.getRandomPlaylist(GetRandomPlaylist(source.playlistId, seedId, source.alg))
+                if (contentQueue != null && !contentQueue.isSourceCurrent()) return@launch
+                val refs = contentQueue?.let { queue ->
+                    try {
+                        sourceShuffleIds(queue)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        if (error is SourceException && error.code in setOf(SourceErrorCode.AUTH_REQUIRED, SourceErrorCode.AUTH_EXPIRED)) throw error
+                        Timber.tag(TAG).w("Complete source identities unavailable before server shuffle code=%s",
+                            (error as? SourceException)?.code?.name ?: error.javaClass.simpleName)
+                        null
+                    }
                 }
+                Timber.tag("SourceShuffle").d("stage=identities elapsedMs=%d count=%d", elapsedRealtimeMs() - startedAt, refs?.size ?: 0)
                 currentCoroutineContext().ensureActive()
-                if (generation != serverShuffleGeneration || playlistSource != source ||
-                    cloudShuffleEnabled != true || !player.shuffleModeEnabled || isFmMode || !serverShuffleAllowed()
-                ) return@launch
-                if (data == null) {
-                    Log.w(TAG, "Cloud shuffle failed; continuing the existing local shuffle")
+                if (generation != serverShuffleGeneration || playlistSource != source || sourceContentQueue !== contentQueue ||
+                    cloudShuffleEnabled != true || !player.shuffleModeEnabled && !_isShuffleModeEnabled.value ||
+                    isFmMode || !serverShuffleAllowed()) return@launch
+                if (refs != null) {
+                    // A complete identity set supersedes a sequential page, including its pending UI insertion.
+                    sourceContentPageJob?.cancelAndJoin()
+                    val existing = (0 until player.mediaItemCount).map(player::getMediaItemAt)
+                        .filterNot { it.queueEntryId in insertedSourceEntries }.map(MediaItem::mediaId).toSet()
+                    localPrepared = player.shuffleModeEnabled && refs.all { TrackRefCodec.mediaId(it) in existing }
+                    if (!localPrepared) try {
+                        localPrepared = applyLocalShuffle(stablePlayer, contentQueue, refs, null, orderBeforeRequest, prefixBeforeRequest) {
+                            if (contentQueue != null && !contentQueue.isSourceCurrent()) throw CancellationException("Source shuffle owner changed")
+                            currentCoroutineContext().ensureActive()
+                            if (generation != serverShuffleGeneration || playlistSource != source || sourceContentQueue !== contentQueue ||
+                                cloudShuffleEnabled != true || !player.shuffleModeEnabled && !_isShuffleModeEnabled.value ||
+                                isFmMode || !serverShuffleAllowed()) throw CancellationException("Source shuffle changed")
+                        }.also { uniformPrepared = it }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        if (error is SourceException && error.code in setOf(SourceErrorCode.AUTH_REQUIRED, SourceErrorCode.AUTH_EXPIRED)) throw error
+                        Timber.tag(TAG).w("Initial local shuffle metadata unavailable code=%s",
+                            (error as? SourceException)?.code?.name ?: error.javaClass.simpleName)
+                    }
+                    if (localPrepared) {
+                        orderBeforeRequest = currentShuffleOrderEntries()
+                        prefixBeforeRequest = protectedPlaybackEntries(orderBeforeRequest)
+                        Timber.tag("SourceShuffle").d("stage=local elapsedMs=%d count=%d", elapsedRealtimeMs() - startedAt, player.mediaItemCount)
+                        checkAndLoadMetadata()
+                    }
+                }
+                val owner = contentQueue?.canonicalShuffleInput()?.second ?: sources.open(providerId)
+                val playing = cloudShuffleSeed(providerId) ?: run {
+                    if (!localPrepared) requestLocalShuffle(orderBeforeRequest, prefixBeforeRequest)
                     return@launch
                 }
-                stablePlayer.withInternalQueueUpdate { applyServerShuffle(stablePlayer, data) }
+                val data = owner.shuffle(source.playlistIdentity.orEmpty(), playing.trackId,
+                    source.alg, source.libraryCollection, refs)
+                Timber.tag("SourceShuffle").d("stage=source elapsedMs=%d count=%d", elapsedRealtimeMs() - startedAt, data.order.size)
+                if (contentQueue != null && !contentQueue.isSourceCurrent()) return@launch
+                owner.ensureCurrent()
+                currentCoroutineContext().ensureActive()
+                if (generation != serverShuffleGeneration || playlistSource != source ||
+                    sourceContentQueue !== contentQueue ||
+                    cloudShuffleEnabled != true || !player.shuffleModeEnabled && !_isShuffleModeEnabled.value ||
+                    isFmMode || !serverShuffleAllowed()
+                ) return@launch
+                data.canonicalOrder?.let { contentQueue?.rememberCanonicalShuffleInput(it, owner) }
+                currentCoroutineContext().ensureActive()
+                if (generation != serverShuffleGeneration || playlistSource != source || sourceContentQueue !== contentQueue) return@launch
+                if (uniformPrepared && data.usesUniformFallback) {
+                    Timber.tag("SourceShuffle").d("stage=retained-uniform elapsedMs=%d count=%d", elapsedRealtimeMs() - startedAt, player.mediaItemCount)
+                    checkAndLoadMetadata()
+                    return@launch
+                }
+                var applied = false
+                val plan = createSourceShufflePlan(data, orderBeforeRequest, prefixBeforeRequest)
+                if (plan != null) {
+                    val validate: suspend () -> Unit = {
+                        owner.ensureCurrent()
+                        if (contentQueue != null && !contentQueue.isSourceCurrent()) throw CancellationException("Source shuffle owner changed")
+                        currentCoroutineContext().ensureActive()
+                        if (generation != serverShuffleGeneration || playlistSource != source || sourceContentQueue !== contentQueue ||
+                            cloudShuffleEnabled != true || !player.shuffleModeEnabled && !_isShuffleModeEnabled.value ||
+                            isFmMode || !serverShuffleAllowed()) throw CancellationException("Source shuffle changed")
+                    }
+                    val finalOrder = if (sources.canBatchTracks(providerId)) {
+                        hydrateSourceShufflePlan(plan, orderBeforeRequest, prefixBeforeRequest, ensureCurrent = validate)
+                    } else {
+                        validate()
+                        sourceShuffleOrder(plan, orderBeforeRequest, prefixBeforeRequest)
+                    }
+                    Timber.tag("SourceShuffle").d("stage=metadata elapsedMs=%d count=%d", elapsedRealtimeMs() - startedAt, plan.metadata.size)
+                    stablePlayer.withInternalQueueUpdate {
+                        applied = applyServerShuffle(stablePlayer, plan, finalOrder)
+                    }
+                }
+                // Keep ownership checks while preventing ordinary pages from appending duplicates.
+                if (applied) {
+                    sourceContentPageJob?.cancel()
+                    sourceContentPageJob = null
+                    contentQueue?.freezePagination()
+                    Timber.tag("SourceShuffle").d("stage=applied elapsedMs=%d count=%d", elapsedRealtimeMs() - startedAt, player.mediaItemCount)
+                    Timber.tag(TAG).d("Applied source shuffle with %d tracks", data.order.size)
+                } else if (!localPrepared) requestLocalShuffle(orderBeforeRequest, prefixBeforeRequest)
                 checkAndLoadMetadata()
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                Log.w(TAG, "Server shuffle unavailable; keeping the local playback order", error)
+                Timber.tag(TAG).w(error, "Server shuffle unavailable")
+                if (!localPrepared && generation == serverShuffleGeneration && sourceContentQueue === contentQueue &&
+                    cloudShuffleEnabled == true && (player.shuffleModeEnabled || _isShuffleModeEnabled.value) &&
+                    !isFmMode && serverShuffleAllowed()) {
+                    requestLocalShuffle(orderBeforeRequest, prefixBeforeRequest)
+                }
             } finally {
                 if (generation == serverShuffleGeneration) serverShuffleJob = null
             }
         }
     }
 
-    private fun applyServerShuffle(stablePlayer: StableDeckPlayer, data: RandomPlaylistData) {
-        val songIds = data.songIds.orEmpty().map { it.id.toString() }.distinct()
-            .filter { (it.toLongOrNull() ?: 0) > 0 }
-        if (songIds.isEmpty() || player.mediaItemCount == 0) return
-        val previousOrder = player.playbackOrderIndices()
-        val currentPosition = previousOrder.indexOf(player.currentMediaItemIndex)
-        if (currentPosition < 0) return
-        val protectedIds = previousOrder.take(currentPosition + 1)
-            .mapNotNull { player.getMediaItemAt(it).queueEntryId }.toSet()
-        val protectedOrder = previousOrder.take(currentPosition + 1)
-            .mapNotNull { player.getMediaItemAt(it).queueEntryId }
-        val unavailableIds = data.privileges.orEmpty().filter { it.isUnavailable }
-            .map { it.id.toString() }.toSet()
-        val tracks = data.songData.orEmpty().associateBy { it.id.toString() }
-        val resolvedTracks = tracks.mapValues { (_, track) -> runCatching { track.toMediaItem() }.getOrNull() }
+    private fun cloudShuffleSeed(providerId: String): TrackRef? {
+        val item = player.currentMediaItem ?: return null
+        val metadata = item.metadata
+        if (metadata?.isLocal == true || metadata?.isPodcast == true) return null
+        return (metadata?.trackRef ?: TrackRefCodec.decode(item.mediaId))?.takeIf { it.providerId == providerId }
+    }
 
-        // Keep the current/history prefix, but do not introduce known unavailable tracks.
-        for (index in player.mediaItemCount - 1 downTo 0) {
-            val item = player.getMediaItemAt(index)
-            if (item.mediaId in unavailableIds && item.queueEntryId !in protectedIds &&
-                item.metadata?.isLocal != true
-            ) player.removeMediaItem(index)
-        }
-        val existingIds = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }.toSet()
-        for (index in 0 until player.mediaItemCount) {
-            val item = player.getMediaItemAt(index)
-            if (needsMetadataHydration(item)) {
-                resolvedTracks[item.mediaId]?.let { player.replaceMediaItem(index, it) }
-            }
-        }
-        val additions = songIds.filter { it !in existingIds && it !in unavailableIds }.map { id ->
+    private class SourceShufflePlan(val entries: MutableList<MediaItem>, val order: MutableList<Int>,
+        val unavailable: Set<String>, val metadata: MutableMap<String, MediaItem>)
+
+    private fun createSourceShufflePlan(data: SourceShufflePage,
+        orderBeforeRequest: List<String>, prefixBeforeRequest: List<String>): SourceShufflePlan? {
+        val songIds = data.order.map(TrackRefCodec::mediaId).distinct()
+        if (songIds.isEmpty() || player.mediaItemCount == 0) return null
+        val protectedOrder = protectedPlaybackEntries(orderBeforeRequest, prefixBeforeRequest)
+        if (protectedOrder.isEmpty()) return null
+        val protectedIds = protectedOrder.toSet()
+        val unavailableIds = data.unavailable.map(TrackRefCodec::mediaId).toSet()
+        val resolvedTracks = data.tracks.associate { track ->
+            TrackRefCodec.mediaId(track.ref) to runCatching { track.toMediaMetadata().toMediaItem() }.getOrNull()
+        }.mapNotNull { (id, item) -> item?.let { id to it } }.toMap().toMutableMap()
+        val entries = (0 until player.mediaItemCount).map { player.getMediaItemAt(it) }.filter {
+            it.mediaId !in unavailableIds || it.queueEntryId in protectedIds || it.metadata?.isLocal == true
+        }.toMutableList()
+        val existingIds = entries.filterNot { it.queueEntryId in insertedSourceEntries }.map(MediaItem::mediaId).toSet()
+        entries += songIds.filter { it !in existingIds && it !in unavailableIds }.map { id ->
             resolvedTracks[id] ?: createPlaceholder(id)
         }
-        if (additions.isNotEmpty()) player.addMediaItems(additions)
-
-        val entries = (0 until player.mediaItemCount).map { player.getMediaItemAt(it) }
         val indexByKey = entries.indices.associateBy { entries[it].queueEntryId }
         val prefix = protectedOrder.mapNotNull { indexByKey[it] }
         val pending = entries.indices.filter { entries[it].queueEntryId !in protectedIds }
         val bySong = pending.groupBy { entries[it].mediaId }
         val ordered = songIds.flatMap { bySong[it].orEmpty() }.toMutableList()
         val included = ordered.toSet()
-        pending.filterNot { it in included }.shuffled().forEach { index ->
-            ordered.add(kotlin.random.Random.nextInt(ordered.size + 1), index)
+        pending.filterNot { it in included }.shuffled(shuffleRandom).forEach { index ->
+            ordered.add(shuffleRandom.nextInt(ordered.size + 1), index)
         }
-        stablePlayer.setPlaybackOrder(prefix + ordered)
+        return SourceShufflePlan(entries, (prefix + ordered).toMutableList(), unavailableIds, resolvedTracks)
     }
 
-    fun startFmMode(seedItem: MediaItem) {
+    /** Preserve the frozen pending sequence while rebasing history onto the current local playback. */
+    private fun sourceShuffleOrder(plan: SourceShufflePlan, previousOrder: List<String>, previousPrefix: List<String>): List<Int> {
+        val protected = protectedPlaybackEntries(previousOrder, previousPrefix)
+        if (protected.isEmpty()) return emptyList()
+        val protectedEntries = protected.toSet()
+        val byEntry = plan.entries.indices.mapNotNull { index -> plan.entries[index].queueEntryId?.let { it to index } }.toMap().toMutableMap()
+        val additions = plan.entries.indices.filter { plan.entries[it].queueEntryId == null }.associateBy { plan.entries[it].mediaId }.toMutableMap()
+        for (index in 0 until player.mediaItemCount) {
+            val item = player.getMediaItemAt(index)
+            if (item.mediaId in plan.unavailable && item.queueEntryId !in protectedEntries && item.metadata?.isLocal != true) continue
+            if (!needsMetadataHydration(item)) plan.metadata[item.mediaId] = item
+            val entry = item.queueEntryId ?: continue
+            val existing = byEntry[entry]
+            if (existing != null) plan.entries[existing] = item else {
+                val target = additions.remove(item.mediaId) ?: plan.entries.size.also { plan.order += it }
+                if (target == plan.entries.size) plan.entries += item else plan.entries[target] = item
+                byEntry[entry] = target
+            }
+        }
+        val prefix = protected.mapNotNull { byEntry[it] }
+        val prefixSet = prefix.toSet()
+        return prefix + plan.order.filter { index -> index !in prefixSet &&
+            (plan.entries[index].mediaId !in plan.unavailable || plan.entries[index].metadata?.isLocal == true) }
+    }
+
+    private suspend fun hydrateSourceShufflePlan(plan: SourceShufflePlan, previousOrder: List<String>, previousPrefix: List<String>,
+        preview: Boolean = false,
+        ensureCurrent: suspend () -> Unit): List<Int> {
+        val attempted = mutableSetOf<String>()
+        var batches = 0
+        while (true) {
+            ensureCurrent()
+            val order = sourceShuffleOrder(plan, previousOrder, previousPrefix)
+            val currentEntry = player.currentMediaItem?.queueEntryId
+            val position = order.indexOfFirst { plan.entries[it].queueEntryId == currentEntry }
+            if (position < 0) return emptyList()
+            val missing = order.drop(position).take(13).map { plan.entries[it] }.filter {
+                needsMetadataHydration(plan.metadata[it.mediaId] ?: it) && it.mediaId !in attempted
+            }.mapNotNull { TrackRefCodec.decode(it.mediaId) }.distinct()
+            if (missing.isEmpty() || preview && (batches >= 2 || attempted.size >= 30)) return order
+            val requested = if (preview) missing.take(30 - attempted.size) else missing
+            attempted += requested.map(TrackRefCodec::mediaId)
+            batches++
+            try {
+                val omitted = loadShufflePlanMetadata(plan, requested, ensureCurrent)
+                if (preview) moveMissingPreviewEntries(plan, omitted, protectedPlaybackEntries(previousOrder, previousPrefix).toSet())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (preview || error is SourceException && error.code in setOf(SourceErrorCode.AUTH_REQUIRED, SourceErrorCode.AUTH_EXPIRED)) throw error
+                ensureCurrent()
+                Timber.tag("SourceShuffle").w("Final order metadata unavailable")
+            }
+        }
+    }
+
+    private suspend fun loadShufflePlanMetadata(plan: SourceShufflePlan, refs: List<TrackRef>,
+        ensureCurrent: suspend () -> Unit): Set<String> {
+        val tracks = withContext(Dispatchers.IO) { sources.tracks(refs) }
+        ensureCurrent()
+        val requested = refs.toSet()
+        tracks.filter { it.ref in requested }.forEach { track ->
+            plan.metadata[TrackRefCodec.mediaId(track.ref)] = track.toMediaMetadata().toMediaItem()
+        }
+        return refs.map(TrackRefCodec::mediaId).filter { plan.metadata[it]?.let(::isPlayableMediaItem) != true }.toSet()
+    }
+
+    /** Resolve the selected track and its actual first screen before preparing any audio. */
+    private suspend fun hydrateInitialShufflePlan(plan: SourceShufflePlan, selectedIndex: Int, randomStart: Boolean,
+        ensureCurrent: suspend () -> Unit) {
+        val attempted = mutableSetOf<String>()
+        val selected = plan.entries[selectedIndex].mediaId
+        val fallbackCandidates = plan.order.take(30).toSet()
+        var selectedOmitted = false
+        repeat(2) {
+            ensureCurrent()
+            val missing = plan.order.take(13).map { plan.entries[it] }.filter {
+                needsMetadataHydration(plan.metadata[it.mediaId] ?: it) && it.mediaId !in attempted
+            }.mapNotNull { TrackRefCodec.decode(it.mediaId) }.distinct().take(30 - attempted.size)
+            if (missing.isEmpty()) return@repeat
+            attempted += missing.map(TrackRefCodec::mediaId)
+            val omitted = loadShufflePlanMetadata(plan, missing, ensureCurrent)
+            selectedOmitted = selectedOmitted || selected in omitted
+            if (selectedOmitted && !randomStart) return
+            moveMissingPreviewEntries(plan, omitted)
+        }
+        ensureCurrent()
+        if (selectedOmitted && randomStart) {
+            val resolved = plan.order.firstOrNull { index -> index in fallbackCandidates &&
+                isPlayableMediaItem(plan.metadata[plan.entries[index].mediaId] ?: plan.entries[index]) }
+            val target = resolved ?: selectedIndex
+            plan.order.remove(target)
+            plan.order.add(0, target)
+        }
+    }
+
+    private fun moveMissingPreviewEntries(plan: SourceShufflePlan, omitted: Set<String>, protected: Set<String> = emptySet()) {
+        if (omitted.isEmpty()) return
+        val moved = plan.order.filter { plan.entries[it].mediaId in omitted && plan.entries[it].queueEntryId !in protected }.toSet()
+        val next = plan.order.filterNot { it in moved } + plan.order.filter { it in moved }
+        plan.order.clear()
+        plan.order += next
+    }
+
+    private fun applyServerShuffle(stablePlayer: StableDeckPlayer, plan: SourceShufflePlan, order: List<Int>): Boolean {
+        if (order.isEmpty() || player.mediaItemCount == 0) return false
+        val retained = order.mapNotNull { plan.entries[it].queueEntryId }.toSet()
+        for (index in player.mediaItemCount - 1 downTo 0) {
+            val item = player.getMediaItemAt(index)
+            if (item.queueEntryId !in retained && item.mediaId in plan.unavailable && item.metadata?.isLocal != true) player.removeMediaItem(index)
+        }
+        for (index in 0 until player.mediaItemCount) {
+            val item = player.getMediaItemAt(index)
+            if (needsMetadataHydration(item)) plan.metadata[item.mediaId]?.let { metadata ->
+                player.replaceMediaItem(index, item.queueEntryId?.let(metadata::withQueueEntryId) ?: metadata)
+            }
+        }
+        // Preserve the source list when shuffle is disabled; only the playback order is random.
+        val additions = order.filter { plan.entries[it].queueEntryId == null }.sorted()
+        val firstAddition = player.mediaItemCount
+        if (additions.isNotEmpty()) player.addMediaItems(additions.map { plan.metadata[plan.entries[it].mediaId] ?: plan.entries[it] })
+        val indices = (0 until player.mediaItemCount).associateBy { player.getMediaItemAt(it).queueEntryId }
+        val additionIndices = additions.withIndex().associate { it.value to firstAddition + it.index }
+        stablePlayer.setPlaybackOrder(order.mapNotNull { additionIndices[it] ?: indices[plan.entries[it].queueEntryId] })
+        _isShuffleModeEnabled.value = true
+        player.shuffleModeEnabled = true
+        return true
+    }
+
+    /** Linear positions before the current track do not prove that those entries were played. */
+    private fun currentShuffleOrderEntries(): List<String> = if (player.shuffleModeEnabled) {
+        player.playbackOrderIndices().mapNotNull { player.getMediaItemAt(it).queueEntryId }
+    } else emptyList()
+
+    private fun protectedPlaybackEntries(order: List<String>, previousPrefix: List<String> = emptyList()): List<String> {
+        val current = player.currentMediaItem?.queueEntryId ?: return emptyList()
+        if (order.isEmpty()) return listOf(current)
+        val position = order.indexOf(current)
+        if (position < 0) return (previousPrefix + current).distinct()
+        return order.take(position + 1)
+    }
+
+    fun startFmMode(seedItem: MediaItem, providerId: String? = null) {
         cancelActiveQueueBuild()
         val generation = queueBuildGeneration
         activeQueueBuildJob = scope.launch(Dispatchers.Main) {
             try {
-                startFmPlayback(seedItem, generation)
+                startFmPlayback(seedItem, generation, providerId)
             } catch (e: CancellationException) {
                 throw e
             } finally {
@@ -265,20 +631,20 @@ class PlaybackQueueManager(
         }
     }
 
-    fun startFmModeById(seedId: String?) {
+    fun startFmModeById(seedId: String?, providerId: String? = null): Job {
         cancelActiveQueueBuild()
         val generation = queueBuildGeneration
-        activeQueueBuildJob = scope.launch(Dispatchers.Main) {
+        val build = scope.launch(Dispatchers.Main) {
             try {
                 if (generation != queueBuildGeneration) return@launch
                 if (seedId == null) {
-                    startFmPlayback(null, generation)
+                    startFmPlayback(null, generation, providerId)
                 } else {
                     // 先加载这首歌的详情，再进入 FM；新播放请求会取消此 job。
-                    val details = loadSongDetails(listOf(seedId))
+                    val details = loadSongDetails(listOf(seedId), providerId)
                     currentCoroutineContext().ensureActive()
                     if (generation != queueBuildGeneration) return@launch
-                    startFmPlayback(details.firstOrNull(), generation)
+                    startFmPlayback(details.firstOrNull(), generation, providerId)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -288,10 +654,49 @@ class PlaybackQueueManager(
                 }
             }
         }
+        activeQueueBuildJob = build
+        return build
+    }
+
+    fun setPrivateFmMode(mode: PrivateFmMode, scene: PrivateFmScene? = null, refreshActiveSession: Boolean = true) {
+        if (mode == PrivateFmMode.SCENE && scene == null) return
+        val selectedScene = scene.takeIf { mode == PrivateFmMode.SCENE }
+        if (_privateFmMode.value == mode && _privateFmScene.value == selectedScene) return
+        _privateFmMode.value = mode
+        _privateFmScene.value = selectedScene
+        if (isFmMode && fmProviderId != null && !privateFmModesAvailable.value) return
+        fmModeRevision++
+        if (!refreshActiveSession) {
+            pendingModeReplacementRevision = null
+            _privateFmBusy.value = false
+            _privateFmError.value = null
+            return
+        }
+        if (!isFmMode || similarFmRequest != null) return
+        pendingModeReplacementRevision = fmModeRevision
+        _privateFmBusy.value = true
+        _privateFmError.value = null
+        scope.launch { fetchAndAppendFmRecommendations(player.currentMediaItem?.mediaId) }
+    }
+
+    suspend fun loadPrivateFmScenes(providerId: String? = null): List<PrivateFmScene> = withContext(Dispatchers.IO) {
+        val source = if (providerId == null) fmSource ?: sources.open(fmProviderId ?: currentSourceProviderId())
+            else sources.open(providerId)
+        if (sources.supportsPrivateFmModes(source.providerId)) source.scenes() else emptyList()
+    }
+
+    private fun currentSourceProviderId(): String? = player.currentMediaItem?.let { item ->
+        item.metadata?.trackRef?.providerId ?: TrackRefCodec.decode(item.mediaId)?.providerId
     }
 
     fun startSimilarFmMode(
         songIds: List<String>,
+        shouldPlay: () -> Boolean = { true },
+    ): Deferred<Boolean> = startSimilarFmMode(songIds, providerId = null, shouldPlay = shouldPlay)
+
+    fun startSimilarFmMode(
+        songIds: List<String>,
+        providerId: String?,
         shouldPlay: () -> Boolean = { true },
     ): Deferred<Boolean> {
         val request = SimilarFmRequest.fromSongIds(songIds) ?: return CompletableDeferred(false)
@@ -301,13 +706,12 @@ class PlaybackQueueManager(
         val result = scope.async(Dispatchers.Main, start = CoroutineStart.LAZY) {
             try {
                 _queueState.value = QueueState.Loading(SIMILAR_FM_TITLE)
-                val response = weApiService.getRadio(request.body())
+                val owner = sources.open(providerId ?: currentSourceProviderId())
+                val tracks = owner.radio(request.body(), similar = true)
                 currentCoroutineContext().ensureActive()
+                owner.ensureCurrent()
                 if (generation != queueBuildGeneration || !shouldPlay()) return@async false
-                val items = if (response.code == 200) response.data.orEmpty()
-                    .filter { it.id > 0 }.distinctBy { it.id }
-                    .mapNotNull { runCatching { radioItemFactory(it) }.getOrNull() }
-                else emptyList()
+                val items = tracks.distinctBy { it.ref }.mapNotNull { runCatching { radioItemFactory(it) }.getOrNull() }
                 if (items.isEmpty()) {
                     _queueState.value = QueueState.Error("相似歌曲 FM 加载失败")
                     return@async false
@@ -316,6 +720,8 @@ class PlaybackQueueManager(
                 // Keep the current queue until a valid recommendation response is ready.
                 pendingSimilarGeneration = null
                 similarFmRequest = request
+                fmSource = owner
+                fmProviderId = owner.providerId
                 isFmMode = true
                 _queueAutoplayEnabled.value = false
                 _queueAutoplayStartEntryId.value = null
@@ -356,9 +762,11 @@ class PlaybackQueueManager(
             if (isFmMode) return false
             val current = player.currentMediaItem ?: return false
             if (current.metadata?.isLocal == true || current.metadata?.isPodcast == true) return false
-            val request = SimilarFmRequest.fromSongIds(listOf(current.mediaId)) ?: return false
+            val ref = current.metadata?.trackRef ?: TrackRefCodec.decode(current.mediaId) ?: return false
+            if (ref.providerId == ProviderIds.LOCAL) return false
+            val request = SimilarFmRequest.fromSongIds(listOf(ref.trackId)) ?: return false
             cancelActiveQueueBuild(clearPlaylistSource = false)
-            restoreFmMode(true, request.sourceIds, queueAutoplay = true)
+            restoreFmMode(true, request.sourceIds, queueAutoplay = true, providerId = ref.providerId)
             scope.launch { fetchAndAppendFmRecommendations(current.mediaId) }
         } else {
             // Invalidate even a transport that finishes after a quick off/on toggle.
@@ -372,12 +780,21 @@ class PlaybackQueueManager(
         enabled: Boolean,
         similarSourceIds: List<String>? = null,
         queueAutoplay: Boolean = false,
+        providerId: String? = null,
     ) {
         similarFmRequest = similarSourceIds?.let(SimilarFmRequest::fromSongIds)
         // An invalid saved similar context must not silently request personal FM.
         isFmMode = enabled && (similarSourceIds == null || similarFmRequest != null) &&
             (!queueAutoplay || similarFmRequest != null)
+        fmSource = null
+        fmProviderId = if (isFmMode) providerId ?: currentSourceProviderId() else null
         if (!isFmMode) similarFmRequest = null
+        if (isFmMode && similarFmRequest == null) {
+            recentPersonalFmIds.clear()
+            (0 until player.mediaItemCount).forEach {
+                rememberPersonalFmSong(player.getMediaItemAt(it).mediaId)
+            }
+        }
         activeFmGeneration = queueBuildGeneration.takeIf { isFmMode }
         _queueAutoplayEnabled.value = isFmMode && queueAutoplay
         _queueAutoplayStartEntryId.value = null
@@ -401,11 +818,17 @@ class PlaybackQueueManager(
         queueAutoplayQueueEntryIds = currentIds
     }
 
-    private suspend fun startFmPlayback(seedItem: MediaItem?, generation: Long) {
+    private suspend fun startFmPlayback(seedItem: MediaItem?, generation: Long, providerId: String? = null) {
+        fmSource = null
+        fmProviderId = providerId ?: seedItem?.metadata?.trackRef?.providerId ?: currentSourceProviderId()
         if (generation != queueBuildGeneration) return
 
         isFmMode = true
         similarFmRequest = null
+        pendingModeReplacementRevision = fmModeRevision.takeIf { seedItem == null }
+        _privateFmError.value = null
+        recentPersonalFmIds.clear()
+        seedItem?.mediaId?.let(::rememberPersonalFmSong)
         _queueAutoplayEnabled.value = false
         _queueAutoplayStartEntryId.value = null
         activeFmGeneration = generation
@@ -417,7 +840,7 @@ class PlaybackQueueManager(
             player.clearMediaItems()
             player.shuffleModeEnabled = false
             _isShuffleModeEnabled.value = false
-            player.repeatMode = Player.REPEAT_MODE_ALL
+            player.repeatMode = Player.REPEAT_MODE_OFF
 
             // 2. 立即添加种子歌曲并播放 (保证 UI 立即显示正确的封面和标题)
             player.addMediaItem(seedItem)
@@ -436,30 +859,63 @@ class PlaybackQueueManager(
         if (!isFmMode) return
         if (activeQueueBuildJob != null && activeFmGeneration != queueBuildGeneration) return
         val fmGeneration = queueBuildGeneration
-        if (fetchingFmGeneration == fmGeneration) return
+        val fetchKey = fmGeneration to fmModeRevision
+        if (fetchingFmRequest == fetchKey) return
         activeFmGeneration = fmGeneration
-        fetchingFmGeneration = fmGeneration
+        fetchingFmRequest = fetchKey
         val request = similarFmRequest
+        if (request == null) _privateFmBusy.value = true
         try {
-            val response = weApiService.getRadio(request?.body().orEmpty())
-            if (response.code == 200 && !response.data.isNullOrEmpty()) {
-                val items = response.data.filter { it.id > 0 }
-                    .mapNotNull { runCatching { radioItemFactory(it) }.getOrNull() }
+            val owner = fmSource ?: sources.open(fmProviderId ?: currentSourceProviderId()).also {
+                if (fmGeneration != queueBuildGeneration) return
+                fmSource = it
+                fmProviderId = it.providerId
+            }
+            val tracks = if (request != null) owner.radio(request.body(), similar = true) else {
+                val queuedIds = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }
+                val mode = if (privateFmModesAvailable.value) _privateFmMode.value else PrivateFmMode.DEFAULT
+                owner.radio(mode.parameters((recentPersonalFmIds.toList() + queuedIds).mapNotNull { id ->
+                    val ref = TrackRefCodec.decode(id)
+                    if (ref == null) id else ref.takeIf { it.providerId == owner.providerId }?.trackId
+                }, _privateFmScene.value), similar = false)
+            }
+            owner.ensureCurrent()
+            check(tracks.isNotEmpty()) { "暂时没有新的推荐歌曲" }
+            if (tracks.isNotEmpty()) {
+                val items = tracks.mapNotNull { runCatching { radioItemFactory(it) }.getOrNull() }
 
                 withContext(Dispatchers.Main) {
                     if (!isFmMode || fmGeneration != activeFmGeneration ||
-                        fmGeneration != queueBuildGeneration || request != similarFmRequest
+                        fmGeneration != queueBuildGeneration || request != similarFmRequest ||
+                        (request == null && fetchKey.second != fmModeRevision)
                     ) {
                         return@withContext
                     }
-                    val queuedIds = if (request == null) emptySet() else {
+                    val queuedIds = if (request == null) recentPersonalFmIds else {
                         (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }.toSet()
                     }
-                    val additions = items.filter { it.mediaId != currentId && it.mediaId !in queuedIds }
-                        .let { if (request == null) it else it.distinctBy(MediaItem::mediaId) }
+                    val replacing = request == null && pendingModeReplacementRevision == fmModeRevision
+                    val additions = items.filter { it.mediaId != currentId && (replacing || it.mediaId !in queuedIds) }
+                        .distinctBy(MediaItem::mediaId)
+                    check(additions.isNotEmpty()) { "暂时没有新的推荐歌曲" }
                     if (additions.isNotEmpty()) {
+                        if (replacing) {
+                            player.stop()
+                            player.shuffleModeEnabled = false
+                            _isShuffleModeEnabled.value = false
+                            player.repeatMode = Player.REPEAT_MODE_OFF
+                            player.setMediaItems(additions, 0, 0L)
+                            player.prepare()
+                            player.play()
+                            pendingModeReplacementRevision = null
+                        }
+                        if (request == null) additions.forEach { rememberPersonalFmSong(it.mediaId) }
                         val firstAdditionIndex = player.mediaItemCount
-                        player.addMediaItems(additions)
+                        if (!replacing) player.addMediaItems(additions)
+                        if (!replacing && firstAdditionIndex == 0) {
+                            player.prepare()
+                            player.play()
+                        }
                         if (_queueAutoplayEnabled.value && _queueAutoplayStartEntryId.value == null) {
                             restoreQueueAutoplayStartIndex(firstAdditionIndex)
                         }
@@ -470,6 +926,7 @@ class PlaybackQueueManager(
                         if (request == null) "私人 FM" else SIMILAR_FM_TITLE,
                         player.mediaItemCount,
                     )
+                    if (request == null) _privateFmError.value = null
 
                     // 触发占位符检查（如果你 FM 接口返回的是简略信息需要补全详情的话）
                     checkAndLoadMetadata()
@@ -478,9 +935,20 @@ class PlaybackQueueManager(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "FM Fetch Error", e)
+            if (request == null && fetchKey.second == fmModeRevision && fmGeneration == queueBuildGeneration) {
+                _privateFmError.value = e.message ?: "漫游推荐加载失败"
+            }
+            Timber.tag(TAG).w(e, "FM Fetch Error")
         } finally {
-            if (fetchingFmGeneration == fmGeneration) fetchingFmGeneration = null
+            if (fetchingFmRequest == fetchKey) fetchingFmRequest = null
+            if (request == null && fetchKey == (queueBuildGeneration to fmModeRevision)) _privateFmBusy.value = false
+        }
+    }
+
+    private fun rememberPersonalFmSong(id: String) {
+        recentPersonalFmIds.add(id)
+        while (recentPersonalFmIds.size > 200) {
+            recentPersonalFmIds.remove(recentPersonalFmIds.first())
         }
     }
 
@@ -490,11 +958,11 @@ class PlaybackQueueManager(
 
         val currentIndex = player.currentMediaItemIndex
         val currentId = player.currentMediaItem?.mediaId ?: return
+        rememberPersonalFmSong(currentId)
 
         scope.launch {
             try {
-                // 1. 调用云音乐的“不喜欢”接口 (建议在 apiService 中实现)
-                // apiService.dislikeSong(currentId)
+                // The native FM dislike action keeps its existing queue behavior.
 
                 withContext(Dispatchers.Main) {
                     // 2. 移除当前项，ExoPlayer 会自动切换到下一首
@@ -508,7 +976,7 @@ class PlaybackQueueManager(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Trash failed", e)
+                Timber.tag(TAG).e(e, "Trash failed")
             }
         }
     }
@@ -519,18 +987,73 @@ class PlaybackQueueManager(
         startInShuffleMode: Boolean = false,
         playWhenReady: Boolean = true,
         repeatMode: Int = Player.REPEAT_MODE_ALL,
-    ) {
+        randomStart: Boolean = false,
+        onQueueReady: () -> Unit = {},
+    ): Job {
         cancelServerShuffle()
         queueSelectionJob?.cancel()
         activeQueueBuildJob?.cancel()
         pendingSimilarGeneration = null
         val generation = ++queueBuildGeneration
-        activeQueueBuildJob = scope.launch(Dispatchers.Main) {
+        val build = scope.launch(Dispatchers.Main) {
+            val previousState = _queueState.value
             try {
                 if (generation != queueBuildGeneration) return@launch
                 _queueState.value = QueueState.Loading(queue.title ?: "加载中")
 
-                val status = queue.getInitialStatus()
+                var status = queue.getInitialStatus()
+                var identityOnlyShuffle = false
+                val preferCloud = startInShuffleMode && cloudShuffleEnabled == true &&
+                    queue.playlistSource != null && serverShuffleAllowed()
+                var shufflePositions: List<Int>? = null
+                var sampledIndex: Int? = null
+                if (startInShuffleMode && queue is SourceContentQueue) {
+                    pendingLocalQueueGeneration = generation
+                    pendingLocalQueuePreviousState = previousState
+                    _isShuffleModeEnabled.value = true
+                    val refs = try {
+                        sourceShuffleIds(queue)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        if (error is SourceException && error.code in
+                            setOf(SourceErrorCode.AUTH_REQUIRED, SourceErrorCode.AUTH_EXPIRED)) throw error
+                        Timber.tag(TAG).w("Complete source identities unavailable before initial shuffle code=%s",
+                            (error as? SourceException)?.code?.name ?: error.javaClass.simpleName)
+                        null
+                    }
+                    if (refs != null) {
+                        val selected = status.ids.getOrNull(status.mediaItemIndex)?.first
+                        val cached = status.ids.toMap()
+                        val ids = refs.map { TrackRefCodec.mediaId(it) }
+                        val selectedIndex = status.mediaItemIndex.takeIf { ids.getOrNull(it) == selected } ?: ids.indexOf(selected)
+                        if (selectedIndex < 0) throw SourceException(SourceErrorCode.NOT_FOUND)
+                        identityOnlyShuffle = true
+                        status = status.copy(ids = ids.map { it to cached[it] }, mediaItemIndex = selectedIndex)
+                    } else if (!preferCloud && status.ids.isNotEmpty()) {
+                        queue.shuffleCount?.let { count ->
+                            val selected = if (randomStart) shuffleRandom.nextInt(count) else status.mediaItemIndex
+                            val order = shuffleOrder(count, selected)
+                            if (selected >= queue.loadedCount) {
+                                try {
+                                    queue.nextShufflePage(selected, limit = 1)
+                                    status = queue.getInitialStatus()
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (error: SourceException) {
+                                    if (error.code != SourceErrorCode.NETWORK && error.code != SourceErrorCode.TIMEOUT) throw error
+                                }
+                            }
+                            val index = queue.sourcePositions().binarySearch(selected)
+                            if (index >= 0) {
+                                sampledIndex = index
+                                shufflePositions = order
+                            }
+                        }
+                    }
+                    currentCoroutineContext().ensureActive()
+                    if (generation != queueBuildGeneration) return@launch
+                }
                 val allIds = status.ids
 
                 if (allIds.isEmpty()) {
@@ -538,33 +1061,78 @@ class PlaybackQueueManager(
                     return@launch
                 }
 
-                val startIndex = status.mediaItemIndex
+                var startIndex = sampledIndex ?: if (startInShuffleMode && randomStart) shuffleRandom.nextInt(allIds.size) else status.mediaItemIndex
                 if (startIndex !in allIds.indices) {
                     _queueState.value = QueueState.Error("播放位置无效")
                     return@launch
                 }
 
+                var initialOrder = if (shufflePositions != null && queue is SourceContentQueue) {
+                    val indices = queue.sourcePositions().withIndex().associate { it.value to it.index }
+                    shufflePositions.orEmpty().mapNotNull(indices::get)
+                } else if (startInShuffleMode && (!preferCloud || identityOnlyShuffle)) {
+                    shuffleOrder(allIds.size, startIndex)
+                } else emptyList()
+                val sourceWindow = if (queue is SourceContentQueue && !startInShuffleMode) {
+                    sourceContentInitialWindow(allIds.size, startIndex)
+                } else 0 until allIds.size
+                val cachedPreview = if (queue is SourceContentQueue && startInShuffleMode) {
+                    val preview = initialOrder.take(13) + startIndex
+                    queue.cachedMediaItems(preview.mapNotNull { index ->
+                        allIds[index].first.takeIf { allIds[index].second == null }
+                    }.toSet())
+                } else emptyMap()
+                val needsSelection = allIds[startIndex].second?.let(::isPlayableMediaItem) != true
+                val prefilled = if (identityOnlyShuffle && (randomStart || needsSelection) &&
+                    queue is SourceContentQueue && sources.canBatchTracks(queue.providerId)) {
+                    val entries = allIds.map { it.second ?: cachedPreview[it.first] ?: createPlaceholder(it.first) }.toMutableList()
+                    val plan = SourceShufflePlan(entries, initialOrder.toMutableList(), emptySet(),
+                        entries.filterNot(::needsMetadataHydration).associateBy(MediaItem::mediaId).toMutableMap())
+                    hydrateInitialShufflePlan(plan, startIndex, randomStart) {
+                        if (!queue.isSourceCurrent()) throw SourceException(SourceErrorCode.AUTH_EXPIRED)
+                        currentCoroutineContext().ensureActive()
+                        if (released || generation != queueBuildGeneration) throw CancellationException("Initial shuffle changed")
+                    }
+                    initialOrder = plan.order.toList()
+                    if (randomStart) startIndex = initialOrder.first()
+                    entries.map { plan.metadata[it.mediaId] ?: it }
+                } else null
+
                 // The selected item must be hydrated before prepare(). A placeholder can fail
                 // immediately in the player, and MusicService handles that failure by seeking
                 // to the next item (which is random when shuffle is enabled).
-                val selectedItem = hydrateQueueItem(allIds[startIndex])
+                val selectedItem = if (prefilled != null) prefilled[startIndex].takeIf(::isPlayableMediaItem)
+                    else hydrateQueueItem(allIds[startIndex], cachedPreview[allIds[startIndex].first])
                 if (selectedItem == null) {
-                    Log.e(TAG, "Unable to hydrate selected item ${allIds[startIndex].first}")
+                    Timber.tag(TAG).e("Unable to hydrate selected item %s", allIds[startIndex].first)
                     if (generation == queueBuildGeneration) {
                         _queueState.value = QueueState.Error("当前歌曲加载失败")
                     }
                     return@launch
                 }
+                if (queue is SourceContentQueue && !queue.isSourceCurrent()) throw SourceException(SourceErrorCode.AUTH_EXPIRED)
 
                 currentCoroutineContext().ensureActive()
                 if (generation != queueBuildGeneration) return@launch
+                pendingLocalQueueGeneration = null
+                pendingLocalQueuePreviousState = null
 
-                val mediaItems = allIds.mapIndexed { index, item ->
-                    if (index == startIndex) selectedItem
-                    else item.second ?: createPlaceholder(item.first)
+                val mediaItems = prefilled ?: sourceWindow.map { index ->
+                    val item = allIds[index]
+                    val cached = when {
+                        index == startIndex -> selectedItem
+                        item.second != null -> item.second
+                        queue is SourceContentQueue && !startInShuffleMode ->
+                            (queue.getItemAt(index) as? Queue.Result.Success)?.data?.second
+                        else -> cachedPreview[item.first]
+                    }
+                    cached ?: createPlaceholder(item.first)
                 }
+                val mediaStartIndex = startIndex - sourceWindow.first
 
+                onQueueReady()
                 // 2. 停止并重置
+                cancelSourceContentQueue()
                 isFmMode = false
                 activeFmGeneration = null
                 similarFmRequest = null
@@ -574,12 +1142,21 @@ class PlaybackQueueManager(
                 player.clearMediaItems()
 
                 // 强制先关闭随机模式 必须先关掉，才能保证 setMediaItems 里的 index 是线性的、准确的
+                val initialShuffleReset = preferCloud && player.shuffleModeEnabled
+                val disableNotificationsBeforeReset = shuffleDisableNotifications
                 player.shuffleModeEnabled = false
                 _isShuffleModeEnabled.value = false
 
                 // 设置列表并直接跳转 此时 shuffle 是 false，所以 status.mediaItemIndex 绝对对应 list 里的第 N 个
-                player.setMediaItems(mediaItems, startIndex, status.position.toLong())
+                player.setMediaItems(mediaItems, mediaStartIndex, status.position.toLong())
+                sourceContentWindowStart = sourceWindow.first
+                sourceContentWindowEnd = sourceWindow.last + 1
+                sourceShufflePositions = if (startInShuffleMode && !preferCloud && !identityOnlyShuffle &&
+                    queue.hasNextPage()) shufflePositions.orEmpty() else null
                 playlistSource = queue.playlistSource
+                if (identityOnlyShuffle) (queue as SourceContentQueue).freezePagination()
+                (queue as? SourceContentQueue)?.let(::attachSourceContentQueue)
+                pendingInitialShuffleReset = initialShuffleReset && shuffleDisableNotifications == disableNotificationsBeforeReset
                 serverShuffleRequested = false
 
                 player.repeatMode = repeatMode
@@ -587,11 +1164,11 @@ class PlaybackQueueManager(
 
                 // 如果需要，再开启随机 此时当前播放的歌曲已经定下来了，ExoPlayer 只会打乱"后面"的歌
                 if (startInShuffleMode) {
-                    (player as? StableDeckPlayer)?.setPlaybackOrder(
-                        listOf(startIndex) + mediaItems.indices.filter { it != startIndex }.shuffled(),
-                    )
-                    player.shuffleModeEnabled = true
                     _isShuffleModeEnabled.value = true
+                    if (!preferCloud || identityOnlyShuffle) {
+                        (player as? StableDeckPlayer)?.setPlaybackOrder(initialOrder)
+                        player.shuffleModeEnabled = true
+                    }
                 }
 
                 player.playWhenReady = playWhenReady
@@ -602,32 +1179,57 @@ class PlaybackQueueManager(
                 // 6. 触发懒加载
                 // 因为当前歌曲已经是 RealItem 了，这个方法会自动跳过当前歌曲，去加载下一首
                 checkAndLoadMetadata()
+                loadSourceContentPageIfNeeded()
 
             } catch (e: CancellationException) {
+                if (generation == queueBuildGeneration) {
+                    _queueState.value = previousState
+                }
                 throw e
             } catch (e: Exception) {
                 if (generation != queueBuildGeneration) return@launch
-                Log.e(TAG, "playQueue Error", e)
+                Timber.tag(TAG).e(e, "playQueue Error")
+                _isShuffleModeEnabled.value = player.shuffleModeEnabled
                 _queueState.value = QueueState.Error(e.message ?: "播放错误")
             } finally {
+                if (pendingLocalQueueGeneration == generation) {
+                    pendingLocalQueueGeneration = null
+                    pendingLocalQueuePreviousState = null
+                    _isShuffleModeEnabled.value = player.shuffleModeEnabled
+                }
+                if (queue is SourceContentQueue && sourceContentQueue !== queue) queue.release()
                 if (generation == queueBuildGeneration) {
                     activeQueueBuildJob = null
                 }
             }
         }
+        activeQueueBuildJob = build
+        return build
     }
 
     override fun onPlaybackStateChanged(playbackState: Int) {
         if (playbackState == Player.STATE_IDLE && player.playerError != null) {
             _queueState.value = QueueState.Error(player.playerError?.message ?: "播放错误")
         }
+        if (playbackState == Player.STATE_ENDED) loadSourceContentPageIfNeeded()
+    }
+
+    override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+        val tail = firstAppendedEntry ?: return
+        // AutoMix deck promotion reports INTERNAL; an explicit track selection reports SEEK.
+        if (reason != Player.DISCONTINUITY_REASON_AUTO_TRANSITION && reason != Player.DISCONTINUITY_REASON_INTERNAL) return
+        if (player.shuffleModeEnabled || newPosition.mediaItem?.queueEntryId != tail || oldPosition.mediaItem?.queueEntryId == tail) return
+        // Insert a slow source page after already played entries and before the unplayed tail.
+        val next = newPosition.mediaItemIndex + 1
+        firstAppendedEntry = if (next < player.mediaItemCount) player.getMediaItemAt(next).queueEntryId else null
     }
 
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
         if (mediaItem == null) return
-
         // 基础元数据加载逻辑
         checkAndLoadMetadata()
+        scope.launch(Dispatchers.Main) { loadSourceContentPreviousPageIfNeeded() }
+        loadSourceContentPageIfNeeded()
 
         // --- 新增 FM 边界检查 ---
         if (isFmMode) {
@@ -655,24 +1257,449 @@ class PlaybackQueueManager(
     }
 
     fun setShuffleModeEnabled(enabled: Boolean) {
+        val startedAt = elapsedRealtimeMs()
+        if (enabled) Timber.tag("SourceShuffle").d("stage=toggle elapsedMs=0 count=%d", player.mediaItemCount)
         if (isFmMode && !_queueAutoplayEnabled.value && enabled) {
-            Log.w(TAG, "Shuffle is not allowed in FM mode")
+            Timber.tag(TAG).w("Shuffle is not allowed in FM mode")
             return
         }
         scope.launch(Dispatchers.Main) {
-            if (enabled && !player.shuffleModeEnabled && player.mediaItemCount > 0) {
-                val current = player.currentMediaItemIndex
-                (player as? StableDeckPlayer)?.setPlaybackOrder(
-                    listOf(current) + (0 until player.mediaItemCount).filter { it != current }.shuffled(),
-                )
+            if (enabled) Timber.tag("SourceShuffle").d("stage=dispatch elapsedMs=%d count=%d", elapsedRealtimeMs() - startedAt, player.mediaItemCount)
+            if (!enabled) {
+                cancelServerShuffle()
+                sourceShufflePositions = null
+                _isShuffleModeEnabled.value = false
+                player.shuffleModeEnabled = false
+                loadSourceContentPreviousPageIfNeeded()
+                loadSourceContentPageIfNeeded()
+            } else if (cloudShuffleEnabled == true && playlistSource != null && serverShuffleAllowed()) {
+                cancelLocalShuffle()
+                _isShuffleModeEnabled.value = true
+                serverShuffleRequested = false
+                requestServerShuffle()
+            } else {
+                requestLocalShuffle()
             }
-            _isShuffleModeEnabled.value = enabled
-            player.shuffleModeEnabled = enabled
         }
     }
 
+    private fun requestLocalShuffle(previousOrder: List<String>? = null, previousPrefix: List<String>? = null) {
+        if (released || isFmMode && !_queueAutoplayEnabled.value || localShuffleJob?.isActive == true ||
+            sourceContentQueue == null && pendingSourceContentContext != null) return
+        val queue = sourceContentQueue
+        val orderBeforeRequest = previousOrder ?: currentShuffleOrderEntries()
+        val prefixBeforeRequest = previousPrefix ?: protectedPlaybackEntries(orderBeforeRequest)
+        val stablePlayer = player as? StableDeckPlayer
+        if (stablePlayer == null) {
+            if (queue == null) {
+                _isShuffleModeEnabled.value = true
+                player.shuffleModeEnabled = true
+            }
+            return
+        }
+        val cancelledLoads = cancelledLocalShuffleJobs.toList()
+        val generation = ++localShuffleGeneration
+        val buildGeneration = queueBuildGeneration
+        localShufflePreviousState = _queueState.value
+        _isShuffleModeEnabled.value = true
+        localShuffleJob = scope.launch(Dispatchers.Main, start = CoroutineStart.LAZY) {
+            try {
+                _queueState.value = QueueState.Loading(queue?.title ?: "加载中")
+                cancelledLoads.forEach { it.join() }
+                cancelledLocalShuffleJobs.removeAll { it.isCompleted }
+                val pageJob = sourceContentPageJob
+                pageJob?.cancelAndJoin()
+                if (sourceContentPageJob === pageJob) sourceContentPageJob = null
+                val refs = queue?.let { sourceShuffleIds(it) }
+                val expand = queue != null && refs == null && queue.hasNextPage() &&
+                    (queue.playlistSource == null || queue.hasGaps)
+                val status = when {
+                    queue == null || refs != null || queue.hasCloudOrder -> null
+                    expand -> queue.getInitialStatus()
+                    else -> queue.loadAll()
+                }
+                if (queue != null && !queue.isSourceCurrent()) throw SourceException(SourceErrorCode.AUTH_EXPIRED)
+                currentCoroutineContext().ensureActive()
+                if (released || generation != localShuffleGeneration || buildGeneration != queueBuildGeneration ||
+                    sourceContentQueue !== queue || isFmMode && !_queueAutoplayEnabled.value) return@launch
+                val applied = applyLocalShuffle(stablePlayer, queue, refs, status, orderBeforeRequest, prefixBeforeRequest) {
+                    if (queue != null && !queue.isSourceCurrent()) throw SourceException(SourceErrorCode.AUTH_EXPIRED)
+                    currentCoroutineContext().ensureActive()
+                    if (released || generation != localShuffleGeneration || buildGeneration != queueBuildGeneration ||
+                        sourceContentQueue !== queue || isFmMode && !_queueAutoplayEnabled.value) throw CancellationException("Local shuffle changed")
+                }
+                if (applied && expand) {
+                    sourceShufflePositions = queue.shuffleCount?.let { (0 until it).shuffled(shuffleRandom) }.orEmpty()
+                }
+                _queueState.value = QueueState.Playing(queue?.title ?: "播放列表", player.mediaItemCount)
+                checkAndLoadMetadata()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (generation == localShuffleGeneration && buildGeneration == queueBuildGeneration) {
+                    Timber.tag(TAG).w(error, "Complete shuffle queue unavailable")
+                    _queueState.value = QueueState.Error("完整歌单加载失败")
+                }
+            } finally {
+                if (generation == localShuffleGeneration) {
+                    localShuffleJob = null
+                    localShufflePreviousState = null
+                    _isShuffleModeEnabled.value = player.shuffleModeEnabled
+                    if (sourceShufflePositions != null) loadSourceContentPageIfNeeded()
+                }
+            }
+        }
+        localShuffleJob?.start()
+    }
 
-    private fun checkAndLoadMetadata(windowSize: Int = 3) {
+    private suspend fun applyLocalShuffle(stablePlayer: StableDeckPlayer, queue: SourceContentQueue?, refs: List<TrackRef>?,
+        status: Queue.Status?, orderBeforeRequest: List<String>, prefixBeforeRequest: List<String>,
+        ensureCurrent: suspend () -> Unit): Boolean {
+        val currentCount = player.mediaItemCount
+        if (currentCount == 0) return false
+        val canonicalIds = refs?.map(TrackRefCodec::mediaId)
+        val visibleIds = (0 until currentCount).map(player::getMediaItemAt)
+            .filterNot { it.queueEntryId in insertedSourceEntries }.map(MediaItem::mediaId)
+        val contiguous = canonicalIds != null && sourceContentWindowEnd <= canonicalIds.size &&
+            canonicalIds.subList(sourceContentWindowStart, sourceContentWindowEnd) == visibleIds
+        val additions = if (canonicalIds != null) {
+            val existing = visibleIds.toSet()
+            val missing = if (contiguous) canonicalIds.take(sourceContentWindowStart) + canonicalIds.drop(sourceContentWindowEnd)
+                else canonicalIds.filterNot { it in existing }
+            val cached = queue?.cachedMediaItems(missing.toSet()).orEmpty()
+            missing.map { id -> cached[id] ?: createPlaceholder(id) }
+        } else if (status != null) {
+            if (sourceContentWindowEnd > status.ids.size ||
+                status.ids.subList(sourceContentWindowStart, sourceContentWindowEnd).map { it.first } != visibleIds
+            ) throw SourceException(SourceErrorCode.INVALID_RESPONSE)
+            (status.ids.take(sourceContentWindowStart) + status.ids.drop(sourceContentWindowEnd)).map {
+                it.second ?: createPlaceholder(it.first)
+            }
+        } else emptyList()
+        val protectedEntries = protectedPlaybackEntries(orderBeforeRequest, prefixBeforeRequest)
+        if (protectedEntries.isEmpty()) return false
+        val entries = ((0 until currentCount).map { player.getMediaItemAt(it) } + additions).toMutableList()
+        val indexByEntry = entries.indices.associateBy { entries[it].queueEntryId }
+        val prefix = protectedEntries.mapNotNull { indexByEntry[it] }
+        val protected = prefix.toSet()
+        val order = prefix + entries.indices.filterNot { it in protected }.shuffled(shuffleRandom)
+        val metadata = entries.filterNot(::needsMetadataHydration).associateBy(MediaItem::mediaId).toMutableMap()
+        val plan = SourceShufflePlan(entries, order.toMutableList(), emptySet(), metadata)
+        val finalOrder = if (queue != null && sources.canBatchTracks(queue.providerId)) {
+            hydrateSourceShufflePlan(plan, orderBeforeRequest, prefixBeforeRequest, preview = true, ensureCurrent = ensureCurrent)
+        } else {
+            ensureCurrent()
+            sourceShuffleOrder(plan, orderBeforeRequest, prefixBeforeRequest)
+        }
+        val tailStart = sourcePageInsertionIndex()
+        val applied = stablePlayer.withInternalQueueUpdate {
+            applyServerShuffle(stablePlayer, plan, finalOrder).also { committed ->
+                val canonicalSize = status?.ids?.size ?: canonicalIds?.size?.takeIf { contiguous }
+                if (committed && canonicalSize != null) {
+                    if (sourceContentWindowStart > 0) {
+                        player.moveMediaItems(currentCount, currentCount + sourceContentWindowStart, 0)
+                    }
+                    if (tailStart < currentCount && canonicalSize > sourceContentWindowEnd) {
+                        player.moveMediaItems(currentCount + sourceContentWindowStart, player.mediaItemCount,
+                            tailStart + sourceContentWindowStart)
+                    }
+                    sourceContentWindowStart = 0
+                    sourceContentWindowEnd = canonicalSize
+                }
+            }
+        }
+        if (!applied) return false
+        if (refs != null) {
+            sourceContentPageJob?.cancel()
+            sourceContentPageJob = null
+            queue?.freezePagination()
+        }
+        _queueState.value = QueueState.Playing(queue?.title ?: "播放列表", player.mediaItemCount)
+        return true
+    }
+
+    private suspend fun sourceShuffleIds(queue: SourceContentQueue): List<TrackRef>? {
+        if (queue.contentRef is AlbumRef) return queue.albumTrackIds()
+        val source = queue.playlistSource ?: return null
+        if (!serverShuffleAllowed()) return null
+        if (!queue.isSourceCurrent()) throw SourceException(SourceErrorCode.AUTH_EXPIRED)
+        queue.canonicalShuffleInput()?.let { return it.first }
+        val owner = try { sources.open(queue.providerId) } catch (error: SourceException) {
+            if (error.code == SourceErrorCode.UNSUPPORTED) return null
+            throw error
+        }
+        val refs = owner.canonicalShuffleIds(source.playlistIdentity.orEmpty(), source.libraryCollection)
+        owner.ensureCurrent()
+        if (!queue.isSourceCurrent()) throw SourceException(SourceErrorCode.AUTH_EXPIRED)
+        if (refs == null) return null
+        if (refs.isEmpty() || refs.any { it.providerId != queue.providerId }) throw SourceException(SourceErrorCode.INVALID_RESPONSE)
+        return refs.distinct().also { queue.rememberCanonicalShuffleInput(it, owner) }
+    }
+
+    private fun shuffleOrder(count: Int, start: Int): List<Int> =
+        listOf(start) + (0 until count).filterNot { it == start }.shuffled(shuffleRandom)
+
+    private fun loadSourceContentPageIfNeeded() {
+        val queue = sourceContentQueue ?: return
+        if (released || isFmMode || queue.hasCloudOrder || localShuffleJob?.isActive == true ||
+            serverShuffleJob?.isActive == true || sourceContentPageJob?.isActive == true) return
+        val loadedWindowEnd = sourceContentWindowEnd
+        val needsRemotePage = loadedWindowEnd >= queue.loadedCount && queue.hasNextPage()
+        if (!needsRemotePage && loadedWindowEnd >= queue.loadedCount) return
+        val order = player.playbackOrderIndices()
+        val current = order.indexOf(player.currentMediaItemIndex)
+        val boundary = if (player.shuffleModeEnabled) order.size else sourcePageInsertionIndex()
+        val expand = (player.shuffleModeEnabled && sourceShufflePositions != null || queue.hasGaps) && sourceContentWindowStart == 0
+        if (current < 0 || !expand && (current < boundary - 3 || current >= boundary)) return
+        val generation = queueBuildGeneration
+        sourceContentPageJob = scope.launch(Dispatchers.Main, start = CoroutineStart.LAZY) {
+            var appended = false
+            try {
+                val range = if (expand && queue.loadedCount == sourceContentWindowEnd) {
+                    val target = sourceShufflePositions?.let(queue::nextShufflePosition)
+                    queue.nextShufflePage(target)
+                } else {
+                    val start = sourceContentWindowEnd
+                    if (queue.loadedCount <= start && queue.nextPage() !is Queue.Result.Success) return@launch
+                    start until minOf(queue.loadedCount, start + queue.playbackPageSize)
+                }
+                currentCoroutineContext().ensureActive()
+                if (sourceContentQueue !== queue || isFmMode) return@launch
+                if (range.isEmpty()) {
+                    sourceShufflePositions = emptyList()
+                    appended = queue.hasNextPage()
+                    return@launch
+                }
+                val additions = queue.pageItems(range).map { (id, item) ->
+                    item ?: createPlaceholder(id)
+                }
+                if (!queue.isSourceCurrent()) {
+                    if (sourceContentQueue === queue) cancelSourceContentQueue()
+                    return@launch
+                }
+                currentCoroutineContext().ensureActive()
+                if (sourceContentQueue !== queue || isFmMode || additions.isEmpty()) return@launch
+                val firstAddition = if (range.first == sourceContentWindowEnd) sourcePageInsertionIndex()
+                    else (0 until player.mediaItemCount).filterNot { player.getMediaItemAt(it).queueEntryId in insertedSourceEntries }[range.first]
+                val order = if (player.shuffleModeEnabled) player.playbackOrderIndices(true) else null
+                val resumeAtAddition = player.playbackState == Player.STATE_ENDED && player.playWhenReady &&
+                    (order != null || player.currentMediaItemIndex == firstAddition - 1)
+                val playedCount = if (resumeAtAddition) order?.size else order?.indexOf(player.currentMediaItemIndex)?.plus(1)
+                val stablePlayer = player as? StableDeckPlayer
+                val append = {
+                    sourceContentWindowEnd += additions.size
+                    player.addMediaItems(firstAddition, additions)
+                    var resumeIndex = firstAddition
+                    if (order != null && playedCount != null) {
+                        val remapped = order.map { if (it < firstAddition) it else it + additions.size }
+                        val nextOrder = if (expand) expandedShuffleOrder(queue, remapped, playedCount)
+                            else remapped + (firstAddition until firstAddition + additions.size)
+                        stablePlayer?.setPlaybackOrder(nextOrder)
+                        resumeIndex = nextOrder[playedCount]
+                    }
+                    if (resumeAtAddition) {
+                        player.seekToDefaultPosition(resumeIndex)
+                        player.prepare()
+                    }
+                }
+                if (stablePlayer != null) stablePlayer.withInternalQueueUpdate(append) else append()
+                if (generation == queueBuildGeneration || activeQueueBuildJob == null) {
+                    _queueState.value = QueueState.Playing(queue.title ?: "播放列表", player.mediaItemCount)
+                }
+                appended = true
+                checkAndLoadMetadata()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                // Keep queued audio available; a later playback boundary may retry the page.
+                Timber.tag(TAG).w("Source content page unavailable")
+            } finally {
+                if (sourceContentQueue === queue && sourceContentPageJob === currentCoroutineContext()[Job]) {
+                    sourceContentPageJob = null
+                    if (!queue.hasNextPage()) sourceShufflePositions = null
+                    if (appended) loadSourceContentPageIfNeeded()
+                }
+            }
+        }
+        sourceContentPageJob?.start()
+    }
+
+    private fun expandedShuffleOrder(queue: SourceContentQueue, previous: List<Int>, playedCount: Int): List<Int> {
+        val prefix = previous.take(playedCount)
+        val played = prefix.toSet()
+        val source = (0 until player.mediaItemCount).filterNot { player.getMediaItemAt(it).queueEntryId in insertedSourceEntries }
+        val inserted = previous.drop(playedCount).filter { player.getMediaItemAt(it).queueEntryId in insertedSourceEntries }
+        val tail = sourcePageInsertionIndex()
+        val (next, appended) = inserted.partition { it < tail }
+        val positions = sourceShufflePositions
+        val loaded = queue.sourcePositions()
+        val pending = if (positions != null && loaded.size == source.size && loaded.last() < positions.size) {
+            val byPosition = loaded.zip(source).toMap()
+            positions.mapNotNull(byPosition::get).filterNot { it in played }
+        } else {
+            val existing = previous.drop(playedCount).filterNot { player.getMediaItemAt(it).queueEntryId in insertedSourceEntries }
+            val retained = existing.toSet()
+            val sequence = existing.iterator()
+            source.filterNot { it in played }.shuffled(shuffleRandom).map { if (it in retained) sequence.next() else it }
+        }
+        return prefix + next + pending + appended
+    }
+
+    private fun sourcePageInsertionIndex(): Int {
+        val tail = firstAppendedEntry ?: return player.mediaItemCount
+        return (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).queueEntryId == tail }
+            ?: player.mediaItemCount
+    }
+
+    private suspend fun loadSourceContentPreviousPageIfNeeded() {
+        val queue = sourceContentQueue ?: return
+        if (released || queue.hasCloudOrder || player.shuffleModeEnabled || sourceContentWindowStart <= 0 ||
+            localShuffleJob?.isActive == true || serverShuffleJob?.isActive == true || player.currentMediaItemIndex > 2) return
+        val firstSourceIndex = maxOf(0, sourceContentWindowStart - queue.playbackPageSize)
+        val additions = (firstSourceIndex until sourceContentWindowStart).mapNotNull { index ->
+            (queue.getItemAt(index) as? Queue.Result.Success)?.data?.let { item ->
+                item.second ?: createPlaceholder(item.first)
+            }
+        }
+        if (additions.isEmpty()) return
+        val prepend = {
+            sourceContentWindowStart = firstSourceIndex
+            player.addMediaItems(0, additions)
+        }
+        val stablePlayer = player as? StableDeckPlayer
+        if (stablePlayer != null) stablePlayer.withInternalQueueUpdate(prepend) else prepend()
+        checkAndLoadMetadata()
+    }
+
+    private fun cancelSourceContentQueue() {
+        cancelLocalShuffle()
+        sourceShufflePositions = null
+        sourceContentPageJob?.cancel()
+        sourceContentPageJob = null
+        sourceContentWatchJob?.cancel()
+        sourceContentWatchJob = null
+        sourceContentRestoreJob?.cancel()
+        sourceContentRestoreJob = null
+        pendingSourceContentContext = null
+        pendingSourceContentRefs = null
+        sourceContentQueue?.release()
+        sourceContentQueue = null
+        sourceContentWindowStart = 0
+        sourceContentWindowEnd = 0
+        insertedSourceEntries.clear()
+        firstAppendedEntry = null
+    }
+
+    private fun attachSourceContentQueue(queue: SourceContentQueue) {
+        sourceContentQueue = queue
+        if (queue.hasNextPage() || queue.playlistSource != null || sourceContentWindowStart > 0 || sourceContentWindowEnd < queue.loadedCount) {
+            sourceContentWatchJob = scope.launch {
+                queue.awaitInvalidation()
+                if (sourceContentQueue === queue) {
+                    cancelServerShuffle()
+                    playlistSource = null
+                    cancelSourceContentQueue()
+                }
+            }
+        }
+    }
+
+    /** Restored audio is already usable while its plugin and safe continuation are validated. */
+    fun restoreSourceContentQueue(context: SourceContentQueueSnapshot?, title: String?) {
+        cancelSourceContentQueue()
+        val router = sourceRouter ?: return
+        if (context == null || isFmMode ||
+            context.loadedCount <= 0 || context.nextOffset != context.loadedCount ||
+            context.pageSize !in 1..100 || context.providerId.isNullOrBlank() || context.instanceId.isNullOrBlank() ||
+            context.providerVersion.isNullOrBlank() || !context.accountFingerprint.orEmpty().matches(Regex("[0-9a-f]{64}"))) {
+            if (playlistSource?.providerId != null) playlistSource = null
+            return
+        }
+        val inserted = context.insertedIndices.orEmpty()
+        if (inserted.distinct().size != inserted.size || inserted.any { it !in 0 until player.mediaItemCount }) return
+        if (context.appendedStart != null && context.appendedStart !in inserted) return
+        firstAppendedEntry = context.appendedStart?.let { player.getMediaItemAt(it).queueEntryId }
+        val preceding = context.precedingTracks.orEmpty()
+        if (context.loadedCount - preceding.size != player.mediaItemCount - inserted.size || player.mediaItemCount == inserted.size) return
+        inserted.mapNotNullTo(insertedSourceEntries) { player.getMediaItemAt(it).queueEntryId }
+        val visible = currentSourceTracks() ?: return
+        val refs = visible.map { it.ref }
+        val unresolved = (0 until player.mediaItemCount).map(player::getMediaItemAt)
+            .filterNot { it.queueEntryId in insertedSourceEntries }
+            .mapIndexedNotNull { index, item -> visible[index].takeIf { needsMetadataHydration(item) } }.toSet()
+        val tracks = preceding + visible
+        if (tracks.any { it.ref.providerId != context.providerId }) return
+        pendingSourceContentContext = context
+        pendingSourceContentRefs = refs
+        val generation = queueBuildGeneration
+        val job = scope.launch(Dispatchers.Main, start = CoroutineStart.LAZY) {
+            try {
+                // Application plugin loading runs independently from playback restoration.
+                router.registry.awaitInitialized()
+                currentCoroutineContext().ensureActive()
+                if (released || generation != queueBuildGeneration || isFmMode || currentSourceTracks()?.map { it.ref } != refs) return@launch
+                val queue = SourceContentQueue.restore(router, context, title, tracks, mediaItemFactory = { track ->
+                    if (track in unresolved) null else track.toMediaMetadata().toMediaItem()
+                }) ?: run {
+                    playlistSource = null
+                    return@launch
+                }
+                if (!queue.isSourceCurrent()) {
+                    queue.release()
+                    if (generation == queueBuildGeneration) playlistSource = null
+                    return@launch
+                }
+                if (released || generation != queueBuildGeneration || isFmMode || currentSourceTracks()?.map { it.ref } != refs) {
+                    queue.release()
+                    return@launch
+                }
+                sourceContentWindowStart = preceding.size
+                sourceContentWindowEnd = tracks.size
+                attachSourceContentQueue(queue)
+                if (playlistSource == null) playlistSource = queue.playlistSource
+                if (player.shuffleModeEnabled && queue.playlistSource == null && queue.hasNextPage()) {
+                    sourceShufflePositions = queue.shuffleCount?.let { (0 until it).shuffled(shuffleRandom) }.orEmpty()
+                }
+                if (cloudShuffleEnabled == false && player.shuffleModeEnabled && queue.playlistSource != null && queue.hasNextPage()) requestLocalShuffle()
+                else requestServerShuffle()
+                loadSourceContentPreviousPageIfNeeded()
+                loadSourceContentPageIfNeeded()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                // A missing or changed source leaves the restored audio queue intact.
+            } finally {
+                if (sourceContentRestoreJob === currentCoroutineContext()[Job]) {
+                    sourceContentRestoreJob = null
+                    pendingSourceContentContext = null
+                    pendingSourceContentRefs = null
+                }
+            }
+        }
+        sourceContentRestoreJob = job
+        job.start()
+    }
+
+    fun captureSourceContentContext(): SourceContentQueueSnapshot? {
+        if (sourceContentQueue == null && pendingSourceContentContext == null) return null
+        val refs = currentSourceTracks()?.map { it.ref } ?: return null
+        val inserted = (0 until player.mediaItemCount).filter { player.getMediaItemAt(it).queueEntryId in insertedSourceEntries }
+        val appendedStart = if (firstAppendedEntry == null) null else sourcePageInsertionIndex().takeIf { it in inserted }
+        val context = sourceContentQueue?.snapshotContext(refs, sourceContentWindowStart, inserted) ?: pendingSourceContentContext
+            ?.takeIf { pendingSourceContentRefs == refs }?.copy(insertedIndices = inserted.takeIf { it.isNotEmpty() })
+        return context?.copy(appendedStart = appendedStart)
+    }
+
+    private fun currentSourceTracks(): List<Track>? = (0 until player.mediaItemCount).mapNotNull { index ->
+        val item = player.getMediaItemAt(index)
+        if (item.queueEntryId in insertedSourceEntries) return@mapNotNull null
+        item.metadata?.toSourceTrack() ?: TrackRefCodec.decode(item.mediaId)?.let { ref ->
+            Track(ref, if (needsMetadataHydration(item)) "" else item.mediaMetadata.title?.toString().orEmpty(), emptyList())
+        } ?: return null
+    }
+
+
+    private fun checkAndLoadMetadata(windowSize: Int = 12) {
         scope.launch(Dispatchers.Main) {
             // 基础状态检查 确保线程存活且列表不为空
             if (released || player.mediaItemCount == 0) return@launch
@@ -735,19 +1762,32 @@ class PlaybackQueueManager(
     private suspend fun loadMetadataForIndices(indices: Collection<Int>) {
         if (released) return
         val generation = queueBuildGeneration
-        val ids = indices.mapNotNull { index ->
-            if (index !in 0 until player.mediaItemCount) return@mapNotNull null
-            val item = player.getMediaItemAt(index)
-            item.mediaId.takeIf {
-                needsMetadataHydration(item) && loadingIds[it] != generation
-            }
-        }.distinct()
-        if (ids.isEmpty()) return
-        ids.forEach { loadingIds[it] = generation }
+        val ids = mutableListOf<String>()
+        val artworkRepairs = mutableMapOf<String, QueueArtworkRepairKey>()
+        var completedArtworkIds = emptySet<String>()
         try {
-            val loadedById = loadSongDetails(ids).associateBy(MediaItem::mediaId)
+            for (index in indices) {
+                if (index !in 0 until player.mediaItemCount) continue
+                val item = player.getMediaItemAt(index)
+                if (loadingIds[item.mediaId] == generation) continue
+                if (!needsMetadataHydration(item)) {
+                    val repair = artworkRepairKey(item) ?: continue
+                    if (artworkRepairAttempts[repair.ref] == repair) continue
+                    artworkRepairs[item.mediaId] = repair
+                    artworkRepairAttempts[repair.ref] = repair
+                }
+                if (released || generation != queueBuildGeneration) return
+                loadingIds[item.mediaId] = generation
+                ids += item.mediaId
+            }
+            if (ids.isEmpty()) return
+            val cached = sourceContentQueue?.cachedMediaItems(ids.toSet() - artworkRepairs.keys).orEmpty()
+            val missing = ids.filterNot(cached::containsKey)
+            val loadedById = if (missing.isEmpty()) cached else cached + loadSongDetails(missing).associateBy(MediaItem::mediaId)
+            val currentArtworkRepairs = artworkRepairs.filterValues { artworkRepairOwnerIsCurrent(it) }
             currentCoroutineContext().ensureActive()
-            if (released || generation != queueBuildGeneration || loadedById.isEmpty()) return
+            if (released || generation != queueBuildGeneration) return
+            completedArtworkIds = currentArtworkRepairs.keys.filter { loadedById[it]?.metadata != null }.toSet()
 
             // Reordering can happen while the request runs. Match current IDs and resolve
             // duplicate occurrences together, preserving each entry's independent identity.
@@ -757,13 +1797,45 @@ class PlaybackQueueManager(
                 if (needsMetadataHydration(currentItem)) {
                     val entryId = currentItem.queueEntryId
                     player.replaceMediaItem(index, if (entryId == null) loaded else loaded.withQueueEntryId(entryId))
+                } else {
+                    val repair = currentArtworkRepairs[currentItem.mediaId] ?: continue
+                    val metadata = currentItem.metadata ?: continue
+                    if (metadata.trackRef != repair.ref || metadata.coverUrl != repair.artwork) continue
+                    val updated = repairQueueArtworkMetadata(metadata, loaded.metadata ?: continue)
+                    if (updated === metadata) continue
+                    player.replaceMediaItem(index, currentItem.buildUpon().setTag(updated).setMediaMetadata(
+                        currentItem.mediaMetadata.buildUpon().setArtworkUri(loaded.mediaMetadata.artworkUri).build(),
+                    ).build())
                 }
             }
         } finally {
             // Partial responses must remain retryable. A stale request must not clear a
             // newer queue's in-flight request for the same song.
             ids.forEach { if (loadingIds[it] == generation) loadingIds.remove(it) }
+            artworkRepairs.forEach { (id, repair) ->
+                if (id !in completedArtworkIds && artworkRepairAttempts[repair.ref] == repair) artworkRepairAttempts.remove(repair.ref)
+            }
         }
+    }
+
+    private suspend fun artworkRepairKey(item: MediaItem): QueueArtworkRepairKey? {
+        val metadata = item.metadata ?: return null
+        if (metadata.isLocal || metadata.isPodcast || metadata.trackRef.providerId == ProviderIds.LOCAL) return null
+        val registry = sourceRouter?.registry ?: return null
+        registry.awaitInitialized()
+        val provider = registry.provider(metadata.trackRef.providerId) ?: return null
+        if (provider.status != SourceStatus.READY || SourceCapability.TRACK !in provider.capabilities) return null
+        val revision = (provider as? AccountRevisionCapability)?.accountRevision?.first()
+        val key = QueueArtworkRepairKey(metadata.trackRef, metadata.coverUrl, provider.instanceId, provider.version, revision)
+        if (artworkRepairAttempts[key.ref] == key) return null
+        if (metadata.coverUrl.isNotBlank() && !SourceArtworkRegistry.needsMetadataRefresh(metadata.coverUrl)) return null
+        return key.takeIf { artworkRepairOwnerIsCurrent(it) }
+    }
+
+    private suspend fun artworkRepairOwnerIsCurrent(key: QueueArtworkRepairKey): Boolean {
+        val provider = sourceRouter?.registry?.provider(key.ref.providerId) ?: return false
+        return provider.status == SourceStatus.READY && provider.instanceId == key.instanceId && provider.version == key.version &&
+            (provider as? AccountRevisionCapability)?.accountRevision?.first() == key.accountRevision
     }
 
     /**
@@ -774,6 +1846,10 @@ class PlaybackQueueManager(
             val order = player.playbackOrderIndices(true)
             val previousSize = player.mediaItemCount
             player.addMediaItems(items)
+            if (firstAppendedEntry == null && previousSize < player.mediaItemCount &&
+                (sourceContentQueue != null || pendingSourceContentContext != null)) {
+                firstAppendedEntry = player.getMediaItemAt(previousSize).queueEntryId
+            }
             (player as? StableDeckPlayer)?.setPlaybackOrder(order + (previousSize until player.mediaItemCount))
 
             if (player.playbackState == Player.STATE_IDLE) {
@@ -803,17 +1879,19 @@ class PlaybackQueueManager(
     }
 
 
-    private suspend fun loadSongDetails(ids: List<String>): List<MediaItem> {
+    private suspend fun loadSongDetails(ids: List<String>, providerId: String? = null): List<MediaItem> {
         return withContext(Dispatchers.IO) {
             try {
-                val response = apiService.getSongDetail(
-                    com.ljyh.mei.data.model.api.GetSongDetails(c = ids.joinToString(","))
-                )
-                response.songs.map { it.toMediaItem() }
+                ids.mapNotNull { id -> if (providerId == null) TrackRefCodec.decode(id) else TrackRef(providerId, id) }
+                    .groupBy { it.providerId }.values.flatMap { refs ->
+                    try { sources.tracks(refs).map { it.toMediaMetadata().toMediaItem() } }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: com.ljyh.mei.source.api.SourceException) { emptyList() }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to load song details", e)
+                Timber.tag(TAG).e(e, "Failed to load song details")
                 emptyList()
             }
         }
@@ -821,13 +1899,14 @@ class PlaybackQueueManager(
 
     /**
      * Resolve a queue entry used as the current item before the player is prepared.
-     * Non-placeholder items are already safe to use; unresolved entries reuse the same
-     * metadata request as the lazy-loading path below.
+     * Playable entries start immediately; the metadata window repairs missing artwork
+     * in the background. Unresolved entries reuse the same catalog request.
      */
-    private suspend fun hydrateQueueItem(item: Pair<String, MediaItem?>): MediaItem? {
+    private suspend fun hydrateQueueItem(item: Pair<String, MediaItem?>, cached: MediaItem? = null): MediaItem? {
         val existing = item.second
         if (existing != null && isPlayableMediaItem(existing)) return existing
 
+        if (cached != null && isPlayableMediaItem(cached)) return cached
         return loadSongDetails(listOf(item.first))
             .firstOrNull { it.mediaId == item.first }
     }
@@ -836,14 +1915,17 @@ class PlaybackQueueManager(
         released = true
         cancelActiveQueueBuild()
         (player as? StableDeckPlayer)?.onQueueEdited = null
+        (player as? StableDeckPlayer)?.onQueueItemsAdded = null
         (player as? StableDeckPlayer)?.onSeekRequested = null
         player.removeListener(this)
         loadingIds.clear()
+        artworkRepairAttempts.clear()
         // 不要 cancel scope，因为它是由外部 Service 传进来的
     }
 
     private fun cancelActiveQueueBuild(clearPlaylistSource: Boolean = true) {
         cancelServerShuffle()
+        cancelSourceContentQueue()
         queueSelectionJob?.cancel()
         if (clearPlaylistSource) playlistSource = null
         activeQueueBuildJob?.cancel()
@@ -874,6 +1956,16 @@ class PlaybackQueueManager(
     }
 }
 
+private const val SOURCE_CONTENT_INITIAL_WINDOW_SIZE = 48
+
+internal fun sourceContentInitialWindow(totalCount: Int, selectedIndex: Int): IntRange {
+    require(totalCount > 0 && selectedIndex in 0 until totalCount)
+    val size = minOf(totalCount, SOURCE_CONTENT_INITIAL_WINDOW_SIZE)
+    val first = (selectedIndex - SOURCE_CONTENT_INITIAL_WINDOW_SIZE / 4)
+        .coerceIn(0, (totalCount - size).coerceAtLeast(0))
+    return first until first + size
+}
+
 internal fun repairQueueAutoplayStartEntryId(
     startEntryId: String?,
     previousEntryIds: List<String>,
@@ -894,3 +1986,22 @@ internal fun isPlayableMediaItem(item: MediaItem): Boolean =
 
 private fun needsMetadataHydration(item: MediaItem): Boolean =
     !isPlayableMediaItem(item)
+
+private data class QueueArtworkRepairKey(
+    val ref: TrackRef,
+    val artwork: String,
+    val instanceId: ProviderInstanceId,
+    val version: String,
+    val accountRevision: String?,
+)
+
+internal fun repairQueueArtworkMetadata(existing: MediaMetadata, refreshed: MediaMetadata): MediaMetadata =
+    if (existing.isLocal || existing.isPodcast || existing.trackRef != refreshed.trackRef ||
+        refreshed.coverUrl.isBlank() || existing.coverUrl == refreshed.coverUrl) existing
+    else existing.copy(coverUrl = refreshed.coverUrl)
+
+private fun defaultElapsedRealtimeMs(): Long = try {
+    SystemClock.elapsedRealtime()
+} catch (_: RuntimeException) {
+    System.nanoTime() / 1_000_000L
+}

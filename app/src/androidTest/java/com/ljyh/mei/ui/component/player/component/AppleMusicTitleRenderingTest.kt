@@ -1,11 +1,14 @@
 package com.ljyh.mei.ui.component.player.component
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.background
@@ -35,10 +38,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.State
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.LayerOutsets
@@ -55,6 +61,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -77,8 +84,9 @@ import com.ljyh.mei.R
 import com.ljyh.mei.data.model.MediaMetadata
 import com.ljyh.mei.data.network.Resource
 import com.ljyh.mei.ui.component.player.state.rememberPlayerLikeState
-import com.ljyh.mei.ui.component.player.component.classic.component.PlayerHeader
+import com.ljyh.mei.ui.local.LocalPlayerConnection
 import com.ljyh.mei.ui.component.player.component.applemusic.AppleMusicMarqueeText
+import com.ljyh.mei.ui.component.player.component.applemusic.AppleMusicProgressSlider
 import com.ljyh.mei.ui.component.player.component.applemusic.AppleMusicDimensions
 import com.ljyh.mei.ui.component.player.component.applemusic.Title
 import com.ljyh.mei.ui.component.player.component.applemusic.playerInfoMotion
@@ -106,6 +114,9 @@ import com.ljyh.mei.ui.component.player.component.applemusic.playerArtworkMotion
 import com.ljyh.mei.ui.component.sheet.LocalPlayerSheet
 import com.ljyh.mei.ui.component.sheet.PlayerArtworkGeometry
 import io.github.neoruaa.glasmio.scaffold.expandedAnchor
+import io.github.neoruaa.glasmio.glass.LocalBlurBackdrop
+import io.github.neoruaa.glasmio.glass.LocalGlassBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.emptyBackdrop
 import com.ljyh.mei.ui.component.sheet.playerArtwork
 import io.github.neoruaa.glasmio.scaffold.rememberGlasmioBottomSheetState
 import com.ljyh.mei.ui.component.sheet.rememberPlayerSheetLayers
@@ -134,7 +145,6 @@ class AppleMusicTitleRenderingTest {
 
     @Test fun favoritesSwitchImmediatelyAndKeepCurrentTrackCallbacks() {
         compose.mainClock.autoAdvance = false
-        val classic = mutableStateOf(false)
         val local = mutableStateOf(false)
         val podcast = mutableStateOf(false)
         val trackId = mutableStateOf(1L)
@@ -146,8 +156,10 @@ class AppleMusicTitleRenderingTest {
         var moreClicks = 0
         var textRight = 0f
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val favorite = compose.onNodeWithContentDescription(
-            context.getString(R.string.app_tab_library_songs), useUnmergedTree = true,
+        val favorite = compose.onNode(
+            hasContentDescription(context.getString(R.string.widget_add_favorite)) or
+                hasContentDescription(context.getString(R.string.widget_remove_favorite)),
+            useUnmergedTree = true,
         )
         val more = compose.onNodeWithContentDescription(
             context.getString(R.string.more_actions_title), useUnmergedTree = true,
@@ -156,21 +168,9 @@ class AppleMusicTitleRenderingTest {
             val id = trackId.value
             val isLiked = rememberPlayerLikeState(liked.value).value
             SideEffect { renderedLiked = isLiked }
-            MaterialTheme {
-                val modifier = Modifier.width(360.dp).background(Color.Black).testTag("metadata")
-                if (classic.value) {
-                    PlayerHeader(
-                        modifier = modifier,
-                        mediaMetadata = MediaMetadata(
-                            id, "Track $id", "", listOf(MediaMetadata.Artist(1, "Artist")),
-                            1_000, MediaMetadata.Album(1, "Album"), isLocal = local.value, isPodcast = podcast.value,
-                        ),
-                        isLiked = isLiked,
-                        onClick = {}, onMoreClick = { moreClicks++ },
-                        onLikeClick = { likedTracks += id },
-                        onTextPositioned = { textRight = it.boundsInRoot().right },
-                    )
-                } else {
+            CompositionLocalProvider(LocalPlayerConnection provides null) {
+                MaterialTheme {
+                    val modifier = Modifier.width(360.dp).background(Color.Black).testTag("metadata")
                     Title(
                         title = "Track $id", subTitle = "Artist", isLiked = isLiked,
                         showLikeButton = !local.value && !podcast.value,
@@ -186,82 +186,81 @@ class AppleMusicTitleRenderingTest {
                 }
             }
         }
-        for (useClassic in listOf(false, true)) {
+        compose.runOnIdle {
+            local.value = false
+            podcast.value = false
+            trackId.value = 1
+            liked.value = Resource.Success(false)
+            likedTracks.clear()
+        }
+        compose.mainClock.advanceTimeByFrame()
+        compose.waitForIdle()
+        val openRight = textRight
+        val moreX = more.fetchSemanticsNode().boundsInRoot.center.x
+        favorite.performTouchInput { click(center) }
+        compose.runOnIdle { assertEquals(listOf(1L), likedTracks) }
+
+        compose.runOnIdle { liked.value = Resource.Success(true) }
+        compose.mainClock.advanceTimeByFrame()
+        compose.waitForIdle()
+        compose.runOnIdle { assertTrue(renderedLiked) }
+        compose.onNodeWithContentDescription(context.getString(R.string.widget_remove_favorite)).assertExists()
+        compose.runOnIdle {
+            trackId.value = 2
+            liked.value = Resource.Loading
+        }
+        compose.mainClock.advanceTimeByFrame()
+        compose.waitForIdle()
+        compose.runOnIdle { assertTrue("Loading the next track must retain the filled star", renderedLiked) }
+        compose.runOnIdle { liked.value = Resource.Success(true) }
+        compose.mainClock.advanceTimeByFrame()
+        compose.waitForIdle()
+        compose.runOnIdle { assertTrue("Two liked tracks must not show an empty star between them", renderedLiked) }
+        favorite.performTouchInput { click(center) }
+        compose.runOnIdle { assertEquals(listOf(1L, 2L), likedTracks) }
+
+        compose.runOnIdle { liked.value = Resource.Success(false) }
+        compose.mainClock.advanceTimeByFrame()
+        compose.waitForIdle()
+        compose.runOnIdle { assertFalse("A confirmed unlike must still update the star", renderedLiked) }
+        compose.onNodeWithContentDescription(context.getString(R.string.widget_add_favorite)).assertExists()
+
+        for (isPodcast in listOf(false, true)) {
+            val previousCenter = favorite.fetchSemanticsNode().boundsInRoot.center -
+                compose.onNodeWithTag("metadata").fetchSemanticsNode().boundsInRoot.topLeft
             compose.runOnIdle {
-                classic.value = useClassic
+                local.value = !isPodcast
+                podcast.value = isPodcast
+                liked.value = Resource.Success(false)
+            }
+            compose.mainClock.advanceTimeByFrame()
+            compose.waitForIdle()
+            favorite.assertDoesNotExist()
+            val closedRight = textRight
+            assertTrue("Hidden favorites must release text space immediately", closedRight > openRight)
+            assertEquals("More must remain anchored", moreX, more.fetchSemanticsNode().boundsInRoot.center.x, 1f)
+            compose.onNodeWithTag("metadata").performTouchInput { click(previousCenter) }
+            val expectedLikes = if (isPodcast) listOf(1L, 2L, 3L) else listOf(1L, 2L)
+            compose.runOnIdle { assertEquals(expectedLikes, likedTracks) }
+            more.performTouchInput { click(center) }
+
+            compose.runOnIdle {
                 local.value = false
                 podcast.value = false
-                trackId.value = 1
-                liked.value = Resource.Success(false)
-                likedTracks.clear()
+                trackId.value = if (isPodcast) 4L else 3L
+                liked.value = Resource.Success(true)
             }
             compose.mainClock.advanceTimeByFrame()
             compose.waitForIdle()
-            val openRight = textRight
-            val moreX = more.fetchSemanticsNode().boundsInRoot.center.x
+            favorite.assertExists()
+            assertEquals("Online tracks must reserve favorite space immediately", openRight, textRight, 1f)
+            assertEquals("More must remain anchored", moreX, more.fetchSemanticsNode().boundsInRoot.center.x, 1f)
             favorite.performTouchInput { click(center) }
-            compose.runOnIdle { assertEquals(listOf(1L), likedTracks) }
-
-            compose.runOnIdle { liked.value = Resource.Success(true) }
-            compose.mainClock.advanceTimeByFrame()
-            compose.waitForIdle()
-            compose.runOnIdle { assertTrue(renderedLiked) }
             compose.runOnIdle {
-                trackId.value = 2
-                liked.value = Resource.Loading
-            }
-            compose.mainClock.advanceTimeByFrame()
-            compose.waitForIdle()
-            compose.runOnIdle { assertTrue("Loading the next track must retain the filled star", renderedLiked) }
-            compose.runOnIdle { liked.value = Resource.Success(true) }
-            compose.mainClock.advanceTimeByFrame()
-            compose.waitForIdle()
-            compose.runOnIdle { assertTrue("Two liked tracks must not show an empty star between them", renderedLiked) }
-            favorite.performTouchInput { click(center) }
-            compose.runOnIdle { assertEquals(listOf(1L, 2L), likedTracks) }
-
-            compose.runOnIdle { liked.value = Resource.Success(false) }
-            compose.mainClock.advanceTimeByFrame()
-            compose.waitForIdle()
-            compose.runOnIdle { assertFalse("A confirmed unlike must still update the star", renderedLiked) }
-
-            for (isPodcast in listOf(false, true)) {
-                val previousCenter = favorite.fetchSemanticsNode().boundsInRoot.center -
-                    compose.onNodeWithTag("metadata").fetchSemanticsNode().boundsInRoot.topLeft
-                compose.runOnIdle {
-                    local.value = !isPodcast
-                    podcast.value = isPodcast
-                    liked.value = Resource.Success(false)
-                }
-                compose.mainClock.advanceTimeByFrame()
-                compose.waitForIdle()
-                favorite.assertDoesNotExist()
-                val closedRight = textRight
-                assertTrue("Hidden favorites must release text space immediately", closedRight > openRight)
-                assertEquals("More must remain anchored", moreX, more.fetchSemanticsNode().boundsInRoot.center.x, 1f)
-                compose.onNodeWithTag("metadata").performTouchInput { click(previousCenter) }
-                val expectedLikes = if (isPodcast) listOf(1L, 2L, 3L) else listOf(1L, 2L)
-                compose.runOnIdle { assertEquals(expectedLikes, likedTracks) }
-                more.performTouchInput { click(center) }
-
-                compose.runOnIdle {
-                    local.value = false
-                    podcast.value = false
-                    trackId.value = if (isPodcast) 4L else 3L
-                    liked.value = Resource.Success(true)
-                }
-                compose.mainClock.advanceTimeByFrame()
-                compose.waitForIdle()
-                favorite.assertExists()
-                assertEquals("Online tracks must reserve favorite space immediately", openRight, textRight, 1f)
-                assertEquals("More must remain anchored", moreX, more.fetchSemanticsNode().boundsInRoot.center.x, 1f)
-                favorite.performTouchInput { click(center) }
-                compose.runOnIdle {
-                    assertEquals(if (isPodcast) listOf(1L, 2L, 3L, 4L) else listOf(1L, 2L, 3L), likedTracks)
-                }
+                assertEquals(if (isPodcast) listOf(1L, 2L, 3L, 4L) else listOf(1L, 2L, 3L), likedTracks)
             }
         }
-        compose.runOnIdle { assertEquals(4, moreClicks) }
+        compose.runOnIdle { assertEquals(2, moreClicks) }
     }
 
     @Test fun detailPagesPreloadOnceAndRetainTheirStateAcrossSwitches() {
@@ -1401,6 +1400,144 @@ class AppleMusicTitleRenderingTest {
         compose.runOnIdle { assertEquals(0f, drawnTop, 1f) }
     }
 
+    @Test fun enteringControlsKeepTheLyricFadeAndQueueViewportAboveTheTrack() {
+        compose.mainClock.autoAdvance = false
+        val visible = mutableStateOf(true)
+        val trackTops = mutableListOf<Float>()
+        var viewportBounds = Rect.Zero
+        var headerHeight = 0f
+        compose.setContent {
+            CompositionLocalProvider(
+                LocalPlayerConnection provides null,
+                LocalGlassBackdrop provides emptyBackdrop(),
+                LocalBlurBackdrop provides emptyBackdrop(),
+            ) {
+                MaterialTheme {
+                    headerHeight = with(LocalDensity.current) { 48.dp.toPx() }
+                    Box(
+                        Modifier.width(260.dp).height(320.dp).clipToBounds()
+                            .onGloballyPositioned { viewportBounds = it.boundsInRoot() },
+                    ) {
+                        AnimatedVisibility(
+                            visible = visible.value,
+                            enter = slideInVertically(tween(320)) { it },
+                            exit = slideOutVertically(tween(320)) { it },
+                            modifier = Modifier.align(Alignment.BottomCenter),
+                        ) {
+                            AppleMusicProgressSlider(
+                                position = 5_000,
+                                duration = 200_000,
+                                onPositionChange = {},
+                                modifier = Modifier.fillMaxWidth(),
+                                onTrackTopChanged = { trackTops += it },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        compose.mainClock.advanceTimeBy(64)
+        compose.runOnIdle { visible.value = false }
+        compose.mainClock.advanceTimeBy(400)
+        compose.runOnIdle {
+            trackTops.clear()
+            visible.value = true
+        }
+        compose.mainClock.advanceTimeByFrame()
+        compose.runOnIdle {
+            assertTrue("The entering controls must publish their track position", trackTops.isNotEmpty())
+            assertTrue("The first entering rail must still be clipped below the viewport",
+                trackTops.any { it >= viewportBounds.bottom })
+        }
+        compose.mainClock.advanceTimeBy(400)
+        compose.runOnIdle {
+            for (trackTop in trackTops) {
+                val controlsTop = trackTop - viewportBounds.top - headerHeight
+                val queueHeight = controlsTop.coerceAtLeast(0f)
+                val fade = appleMusicLyricsControlsFadeRange(
+                    viewportHeight = viewportBounds.height - headerHeight,
+                    shift = 0f,
+                    translationY = 0f,
+                    controlsTop = controlsTop,
+                )
+                assertTrue("Clipping the rail must not collapse the queue viewport", queueHeight > 0f)
+                assertTrue("Clipping the rail must not erase every lyric", fade.endInclusive > 0f)
+            }
+            assertTrue("The settled track must return inside the viewport", trackTops.last() < viewportBounds.bottom)
+        }
+    }
+
+    @Test fun waveControlsRestoreTheLyricFadeAndQueueViewportAfterReentry() {
+        compose.mainClock.autoAdvance = false
+        val visible = mutableStateOf(true)
+        val trackTops = mutableListOf<Float>()
+        var viewportBounds = Rect.Zero
+        var headerHeight = 0f
+        compose.setContent {
+            CompositionLocalProvider(
+                LocalPlayerConnection provides null,
+                LocalGlassBackdrop provides emptyBackdrop(),
+                LocalBlurBackdrop provides emptyBackdrop(),
+            ) {
+                MaterialTheme {
+                    headerHeight = with(LocalDensity.current) { 48.dp.toPx() }
+                    Box(
+                        Modifier.width(260.dp).height(320.dp).clipToBounds()
+                            .onGloballyPositioned { viewportBounds = it.boundsInRoot() },
+                    ) {
+                        AnimatedVisibility(
+                            visible = visible.value,
+                            enter = slideInVertically(tween(320)) { it },
+                            exit = slideOutVertically(tween(320)) { it },
+                            modifier = Modifier.align(Alignment.BottomCenter),
+                        ) {
+                            PlayerProgressSlider(
+                                position = 5_000,
+                                duration = 200_000,
+                                isPlaying = false,
+                                onPositionChange = {},
+                                modifier = Modifier.fillMaxWidth(),
+                                onTrackTopChanged = { trackTops += it },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        compose.mainClock.advanceTimeBy(64)
+        compose.runOnIdle {
+            assertTrue("The wave rail must publish its initial boundary", trackTops.isNotEmpty())
+            visible.value = false
+        }
+        compose.mainClock.advanceTimeBy(400)
+        compose.runOnIdle {
+            trackTops.clear()
+            visible.value = true
+        }
+        compose.mainClock.advanceTimeByFrame()
+        compose.runOnIdle {
+            assertTrue("Recreated wave controls must publish their track position", trackTops.isNotEmpty())
+            assertTrue("Clipping the entering wave must preserve its real position",
+                trackTops.any { it >= viewportBounds.bottom })
+        }
+        compose.mainClock.advanceTimeBy(400)
+        compose.runOnIdle {
+            val viewportHeight = viewportBounds.height - headerHeight
+            val controlsTop = trackTops.last() - viewportBounds.top - headerHeight
+            val queueHeight = controlsTop.coerceAtLeast(0f)
+            val fade = appleMusicLyricsControlsFadeRange(
+                viewportHeight = viewportHeight,
+                shift = 0f,
+                translationY = 0f,
+                controlsTop = controlsTop,
+            )
+            assertTrue("The wave rail must leave a visible queue viewport", queueHeight > 0f)
+            assertTrue("Queue rows must stop above the wave controls", queueHeight < viewportHeight)
+            assertTrue("Lyrics must clear before the wave controls", fade.endInclusive < viewportHeight)
+            assertEquals(controlsTop, fade.endInclusive, 0.001f)
+        }
+    }
+
     @Test fun queueViewportClipsBeforeControlsUnderFullHeightParentConstraints() {
         val entryOffset = mutableStateOf(0.dp)
         val additive = mutableStateOf(false)
@@ -1499,14 +1636,14 @@ class AppleMusicTitleRenderingTest {
                         }
                         items(12) { index ->
                             QueueSongRow(
-                                PhoneQueueEntry(index.toString(), MediaItem.EMPTY, index), null, Modifier, Modifier,
+                                PhoneQueueEntry(index.toString(), MediaItem.EMPTY, index), Modifier, Modifier,
                                 onClick = {}, onLongClick = {}, enabled = false,
                             )
                         }
                     }
                     Box(Modifier.matchParentSize()) {
                         QueueSongRow(
-                            PhoneQueueEntry("drawing_copy", MediaItem.EMPTY, 0), null, Modifier, Modifier,
+                            PhoneQueueEntry("drawing_copy", MediaItem.EMPTY, 0), Modifier, Modifier,
                             onClick = { copiedRowClicks++ }, onLongClick = {}, interactive = false,
                             modifier = Modifier.fillMaxWidth().graphicsLayer {
                                 val placement = queueRowPlacement(QueueRowPlacement(104.dp.toPx()), QueueRowPlacement(160.dp.toPx()), progress.value)
@@ -1810,6 +1947,71 @@ class AppleMusicTitleRenderingTest {
         }
     }
 
+    @Test fun nativeArtworkKeepsPixelDetailAtHalfPixelPlacement() {
+        compose.setContent {
+            val side = with(LocalDensity.current) { 64.dp.roundToPx().toFloat() }
+            val bounds = Rect(Offset(8.5f, 8.5f), Size(side, side))
+            val frame = AppleMusicArtworkFrame(bounds, cornerRadius = 8f, shadowElevation = 0f)
+            Box(Modifier.size(96.dp).background(Color.Magenta).testTag("native_cover")) {
+                Box(
+                    Modifier.size(64.dp).graphicsLayer {
+                        translationX = bounds.left
+                        translationY = bounds.top
+                    }.playerArtworkAppearance({ frame }, { 1f }).background(Color.Black).drawBehind {
+                        // The half-pixel placement puts these one-pixel bars on the display grid.
+                        for (x in 16 until 32 step 2) {
+                            drawRect(Color.White, Offset(x - 0.5f, 0f), Size(1f, size.height))
+                        }
+                    },
+                )
+            }
+        }
+        val pixels = compose.onNodeWithTag("native_cover").captureToImage().toPixelMap()
+        for (x in 16 until 32) {
+            assertEquals("Column $x", if (x % 2 == 0) 1f else 0f, pixels[x + 8, 32].green, 0.02f)
+        }
+    }
+
+    @Test fun scaledArtworkDoesNotExposeTheBackdropAtFormerClipJoins() {
+        lateinit var artwork: AppleMusicArtworkFrame
+        val scale = 0.93f
+        compose.setContent {
+            val density = LocalDensity.current
+            val imageSize = with(density) { 96.dp.roundToPx() * scale }
+            val origin = with(density) { Offset(8.dp.toPx() + 0.37f, 8.dp.toPx() + 0.61f) }
+            artwork = AppleMusicArtworkFrame(
+                Rect(origin, Size(imageSize, imageSize)),
+                with(density) { 12.dp.toPx() },
+                shadowElevation = 0f,
+            )
+            Box(Modifier.size(112.dp).background(Color.Magenta).testTag("artwork_clip_host")) {
+                Box(
+                    Modifier.size(96.dp).graphicsLayer {
+                        transformOrigin = TransformOrigin(0f, 0f)
+                        translationX = origin.x
+                        translationY = origin.y
+                        scaleX = scale
+                        scaleY = scale
+                    }.playerArtworkAppearance({ artwork }, { 1f }).background(Color.White),
+                )
+            }
+        }
+
+        val pixels = compose.onNodeWithTag("artwork_clip_host").captureToImage().toPixelMap()
+        val bounds = artwork.bounds
+        val cut = artwork.cornerRadius * 2f
+        // Sample both sides of each former join, outside the antialiased corner fringe.
+        for (x in 0 until pixels.width) for (y in 0 until pixels.height) {
+            val dx = minOf(x + 0.5f - bounds.left, bounds.right - x - 0.5f)
+            val dy = minOf(y + 0.5f - bounds.top, bounds.bottom - y - 0.5f)
+            if ((dx >= 2f && kotlin.math.abs(dy - cut) <= 2f) ||
+                (dy >= 2f && kotlin.math.abs(dx - cut) <= 2f)
+            ) {
+                assertTrue("The artwork must cover its backdrop at ($x, $y)", pixels[x, y].green > 0.98f)
+            }
+        }
+    }
+
     @Test fun offscreenQueueArtworkRetainsItsShadowWhileFadingBackToTheAlbum() {
         val progress = mutableStateOf(0.6f)
         val belowViewport = mutableStateOf(false)
@@ -1881,11 +2083,11 @@ class AppleMusicTitleRenderingTest {
         var list: LazyListState? = null
         var measuredTextHeight = 0
         val favoriteDescription = InstrumentationRegistry.getInstrumentation().targetContext
-            .getString(R.string.app_tab_library_songs)
+            .getString(R.string.widget_add_favorite)
         val moreDescription = InstrumentationRegistry.getInstrumentation().targetContext
             .getString(R.string.more_actions_title)
         compose.setContent {
-            MaterialTheme {
+            CompositionLocalProvider(LocalPlayerConnection provides null) {
                 val density = LocalDensity.current
                 val state = rememberLazyListState()
                 list = state

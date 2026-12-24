@@ -1,5 +1,6 @@
 package com.ljyh.mei.data.network
 
+import com.google.gson.JsonObject
 import com.ljyh.mei.data.model.qq.u.GetLyricData
 import com.ljyh.mei.data.model.qq.u.GetSearchData
 import com.ljyh.mei.data.model.qq.u.LyricResult
@@ -13,4 +14,7 @@ interface QQMusicUApiService {
 
     @POST("/cgi-bin/musicu.fcg")
     suspend fun getLyric(@Body body: GetLyricData): LyricResult
+
+    @POST("/cgi-bin/musicu.fcg")
+    suspend fun batch(@Body body: JsonObject): JsonObject
 }

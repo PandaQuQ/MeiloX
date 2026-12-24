@@ -1,5 +1,7 @@
 package com.ljyh.mei.ui.screen.main.library.component
 
+import com.ljyh.mei.R
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -150,7 +152,7 @@ fun BentoDashboard(
             DashboardSmallCard(
                 modifier = Modifier.weight(1f),
                 icon = Icons.Rounded.Folder,
-                label = "本地音乐",
+                label = stringResource(R.string.library_local_music),
                 color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.8f),
                 onClick = onLocalClick
             )

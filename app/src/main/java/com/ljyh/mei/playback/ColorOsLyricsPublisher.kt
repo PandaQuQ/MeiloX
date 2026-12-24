@@ -20,6 +20,7 @@ internal const val COLOR_OS_TRANSLATION_ACTION =
     "io.github.andrealtb.lockscreenlyrics.action.TOGGLE_TRANSLATION"
 private const val TRANSLATION_ACTION_OWNER = "com.ljyh.mei.playback.ColorOsLyricsPublisher"
 private const val LYRIC_INFO = "lyricInfo"
+private const val XIAOMI_LYRIC = "android.media.metadata.LYRIC"
 private const val MAX_METADATA_BYTES = 512 * 1024
 
 /** Overlays platform metadata without replacing the host session or its transport controls. */
@@ -28,6 +29,9 @@ internal class ColorOsLyricsPublisher(
     session: MediaSession,
     private val translationActionEnabled: Boolean = Build.MANUFACTURER.let { manufacturer ->
         listOf("OPPO", "OnePlus", "realme", "OPlus").any { manufacturer.equals(it, ignoreCase = true) }
+    },
+    private val xiaomiLyricsEnabled: Boolean = listOf(Build.MANUFACTURER, Build.BRAND).any {
+        it.equals("Xiaomi", ignoreCase = true) || it.equals("Redmi", ignoreCase = true)
     },
 ) {
     private val externalPlayer = session.player as? ExternalMediaPlayer
@@ -42,6 +46,10 @@ internal class ColorOsLyricsPublisher(
     private var payload: String? = null
     private var hasTranslation = false
     private var lastPublished: String? = null
+    private var xiaomiLrc: String? = null
+    private var lastLrc: String? = null
+    private var lastLrcMediaId: String? = null
+    private var originalDescription: CharSequence? = null
     private var externalMediaId: String? = null
     private var externalLyric: String? = null
     private var lastExternalMediaId: String? = null
@@ -61,10 +69,11 @@ internal class ColorOsLyricsPublisher(
         controller.registerCallback(callback, Handler(Looper.getMainLooper()))
     }
 
-    fun setLyrics(mediaId: String?, payload: String?, hasTranslation: Boolean = false) {
+    fun setLyrics(mediaId: String?, payload: String?, hasTranslation: Boolean = false, lrc: String? = null) {
         if (released) return
         this.mediaId = mediaId
         this.payload = payload
+        xiaomiLrc = lrc?.takeIf { xiaomiLyricsEnabled && it.isNotEmpty() && it.length <= 128 * 1024 }
         this.hasTranslation = hasTranslation
         publishMetadata()
         publishPlaybackState()
@@ -90,11 +99,12 @@ internal class ColorOsLyricsPublisher(
         try {
             val original = controller.metadata ?: return
             val current = original.getString(LYRIC_INFO)
-            val desired = currentPayload(original)
-            // Remove only data written by this publisher, never another metadata owner's field.
-            var updateLyrics = current != desired &&
-                (desired != null || (lastPublished != null && current == lastPublished))
             val currentId = original.getString(MediaMetadata.METADATA_KEY_MEDIA_ID)
+            val currentLrc = original.getString(XIAOMI_LYRIC)
+            val ownsLrc = currentLrc != null && currentLrc == lastLrc && currentId == lastLrcMediaId
+            val description = original.getText(MediaMetadata.METADATA_KEY_DISPLAY_DESCRIPTION)
+            // Xiaomi reads DISPLAY_DESCRIPTION first. Restore the host text when sharing stops.
+            val hostDescription = if (ownsLrc && description.isNullOrEmpty()) originalDescription else description
             val currentTitle = original.getString(MediaMetadata.METADATA_KEY_TITLE)
             val ownsTitle = currentId != null && currentId == lastExternalMediaId && currentTitle == lastExternalTitle
             val lyric = externalLyric.takeIf { currentId != null && currentId == externalMediaId }
@@ -105,33 +115,44 @@ internal class ColorOsLyricsPublisher(
             if (artwork != null) externalPlayer?.setArtwork(currentId, artwork)
             val addArtwork = artwork != null && original.getBitmap(MediaMetadata.METADATA_KEY_ART) == null
             val updateTitle = currentTitle != title
-            if (!updateLyrics && !updateTitle && !addArtwork) return
-            fun buildCandidate(writeLyrics: Boolean) = copyMetadata(original, writeLyrics).apply {
-                if (writeLyrics && desired != null) putString(LYRIC_INFO, desired)
-                if (updateTitle) putString(MediaMetadata.METADATA_KEY_TITLE, title)
-                // Match the official client's three bitmap fields for legacy external controllers.
-                if (addArtwork) putBitmap(MediaMetadata.METADATA_KEY_ART, artwork)
-            }.build()
-            var candidate = buildCandidate(updateLyrics)
-            val parcel = Parcel.obtain()
-            val fits = try {
-                candidate.writeToParcel(parcel, 0)
-                parcel.dataSize() <= MAX_METADATA_BYTES
-            } finally {
-                parcel.recycle()
+            fun buildCandidate(info: String?, lrc: String?): MediaMetadata? {
+                // Only remove fields written by this publisher.
+                val updateInfo = current != info && (info != null || (current != null && current == lastPublished))
+                val updateLrc = currentLrc != lrc && (lrc != null || ownsLrc)
+                val hideDescription = lrc != null && !description.isNullOrEmpty()
+                if (!updateInfo && !updateLrc && !hideDescription && !updateTitle && !addArtwork) return null
+                return copyMetadata(original, updateInfo, updateLrc, hideDescription).apply {
+                    if (updateInfo && info != null) putString(LYRIC_INFO, info)
+                    if (updateLrc && lrc != null) putString(XIAOMI_LYRIC, lrc)
+                    if (updateLrc && lrc == null && hostDescription != null) {
+                        putText(MediaMetadata.METADATA_KEY_DISPLAY_DESCRIPTION, hostDescription)
+                    }
+                    if (updateTitle) putString(MediaMetadata.METADATA_KEY_TITLE, title)
+                    // Match the official client's three bitmap fields for legacy external controllers.
+                    if (addArtwork) putBitmap(MediaMetadata.METADATA_KEY_ART, artwork)
+                }.build()
             }
-            if (updateLyrics && desired != null && !fits) {
-                // An oversized sharing payload must not suppress external titles or artwork.
-                if (!updateTitle && !addArtwork) return
-                updateLyrics = false
-                candidate = buildCandidate(false)
+            var info = currentPayload(original)
+            var lrc = xiaomiLrc.takeIf { currentId != null && currentId == mediaId }
+            var candidate = buildCandidate(info, lrc) ?: return
+            // Prefer the smaller line timeline on Xiaomi when both formats exceed the Binder budget.
+            if ((info != null || lrc != null) && !candidate.fitsMetadataBudget()) {
+                info = null
+                candidate = buildCandidate(null, lrc) ?: return
+                if (lrc != null && !candidate.fitsMetadataBudget()) {
+                    lrc = null
+                    candidate = buildCandidate(null, null) ?: return
+                }
             }
             platformSession.setMetadata(candidate)
-            if (updateLyrics) lastPublished = desired
+            lastPublished = info
+            lastLrc = lrc
+            lastLrcMediaId = currentId.takeIf { lrc != null }
+            originalDescription = hostDescription.takeIf { lrc != null }
             lastExternalMediaId = currentId.takeIf { lyric != null }
             lastExternalTitle = lyric
         } catch (error: Exception) {
-            Timber.w(error, "ColorOS lyric metadata publication failed")
+            Timber.w(error, "Platform lyric metadata publication failed")
         }
     }
 
@@ -171,8 +192,23 @@ internal class ColorOsLyricsPublisher(
         released = true
     }
 
+    private fun MediaMetadata.fitsMetadataBudget(): Boolean {
+        val parcel = Parcel.obtain()
+        return try {
+            writeToParcel(parcel, 0)
+            parcel.dataSize() <= MAX_METADATA_BYTES
+        } finally {
+            parcel.recycle()
+        }
+    }
+
     @Suppress("DEPRECATION")
-    private fun copyMetadata(original: MediaMetadata, stripLyrics: Boolean): MediaMetadata.Builder {
+    private fun copyMetadata(
+        original: MediaMetadata,
+        stripLyrics: Boolean,
+        stripLrc: Boolean,
+        stripDescription: Boolean,
+    ): MediaMetadata.Builder {
         val parcel = Parcel.obtain()
         val values = try {
             original.writeToParcel(parcel, 0)
@@ -186,6 +222,8 @@ internal class ColorOsLyricsPublisher(
         return MediaMetadata.Builder().apply {
             values.keySet().forEach { key ->
                 if (stripLyrics && key == LYRIC_INFO) return@forEach
+                if (stripLrc && key == XIAOMI_LYRIC) return@forEach
+                if (stripDescription && key == MediaMetadata.METADATA_KEY_DISPLAY_DESCRIPTION) return@forEach
                 when (val value = values.get(key)) {
                     is Bitmap -> putBitmap(key, value)
                     is Rating -> putRating(key, value)

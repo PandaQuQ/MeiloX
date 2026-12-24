@@ -1,19 +1,30 @@
 package com.ljyh.mei.ui.component.playlist
 
 import android.widget.Toast
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import com.ljyh.mei.R
 import com.ljyh.mei.constants.MusicQuality
 import com.ljyh.mei.data.model.MediaMetadata
 import com.ljyh.mei.data.model.toMediaItem
+import io.github.neoruaa.glasmio.core.LocalGlassColors
+import io.github.neoruaa.glasmio.glass.GlasmioMenuAnchorState
+import io.github.neoruaa.glasmio.icons.SfIcon
+import io.github.neoruaa.glasmio.icons.SfSymbol
 import io.github.neoruaa.glasmio.ui.GlasmioCascadingMenu
 import io.github.neoruaa.glasmio.ui.GlasmioCascadingMenuItem
 import com.ljyh.mei.ui.local.LocalPlayerConnection
@@ -30,24 +41,28 @@ fun TrackActionMenu(
     onDismiss: () -> Unit,
     onAddToPlaylist: (() -> Unit)? = null,
     onDownloadTrack: ((MusicQuality) -> Unit)? = null,
-    onDelete: () -> Unit? = {},
-    onCopyId: () -> Unit,
-    onCopyName: () -> Unit,
+    onDelete: () -> Unit = {},
+    favoriteAction: GlasmioCascadingMenuItem? = null,
+    artistActions: List<Pair<String, () -> Unit>> = emptyList(),
+    onOpenAlbum: (() -> Unit)? = null,
     anchorBounds: Rect? = null,
-    onShare: () -> Unit,
+    onShare: (() -> Unit)? = null,
+    deleteEnabled: Boolean = true,
+    playerViewModel: PlayerViewModel? = null,
+    menuAnchorState: GlasmioMenuAnchorState? = null,
 ) {
     if (targetTrack == null) return
     val context = LocalContext.current
     val connection = LocalPlayerConnection.current
     val canDownload = onDownloadTrack != null && !targetTrack.isLocal && !targetTrack.isPodcast
-    val downloadViewModel = if (canDownload) hiltViewModel<PlayerViewModel>() else null
-    var downloadQualities by remember(targetTrack.id, downloadViewModel) {
+    val downloadViewModel = if (canDownload) playerViewModel ?: hiltViewModel<PlayerViewModel>() else null
+    var downloadQualities by remember(targetTrack.trackRef, downloadViewModel) {
         mutableStateOf<List<MusicQuality>?>(null)
     }
-    LaunchedEffect(targetTrack.id, downloadViewModel) {
+    LaunchedEffect(targetTrack.trackRef, downloadViewModel) {
         if (downloadViewModel == null) return@LaunchedEffect
         val qualities = try {
-            downloadViewModel.getAvailableDownloadQualities(targetTrack.id)
+            downloadViewModel.getAvailableDownloadQualities(targetTrack)
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
@@ -83,11 +98,14 @@ fun TrackActionMenu(
             onClick = it,
         )
     }
-    headerActions += GlasmioCascadingMenuItem(
-        title = stringResource(R.string.track_action_share),
-        systemName = "square.and.arrow.up.fill",
-        onClick = onShare,
-    )
+    favoriteAction?.let(headerActions::add)
+    onShare?.let {
+        headerActions += GlasmioCascadingMenuItem(
+            title = stringResource(R.string.track_action_share),
+            systemName = "square.and.arrow.up.fill",
+            onClick = it,
+        )
+    }
 
     onDownloadTrack?.takeIf { canDownload }?.let { download ->
         val qualityOptions = downloadQualities
@@ -115,21 +133,39 @@ fun TrackActionMenu(
             title = stringResource(R.string.track_action_delete),
             systemName = "trash",
             destructive = true,
+            enabled = deleteEnabled,
             onClick = { onDelete() },
         )
     }
-    items += GlasmioCascadingMenuItem(
-        title = stringResource(R.string.track_action_copy_name),
-        systemName = "square.on.square",
-        onClick = onCopyName,
-    )
-    items += GlasmioCascadingMenuItem(
-        title = stringResource(R.string.track_action_copy_id),
-        systemName = "info.circle",
-        onClick = onCopyId,
-    )
+    onOpenAlbum?.let { open ->
+        items += GlasmioCascadingMenuItem(
+            title = stringResource(R.string.player_navigation_album),
+            subtitle = targetTrack.album.title,
+            icon = {
+                val tint = LocalGlassColors.current.content
+                Box(
+                    Modifier.size(16.dp).border(1.5.dp, tint, RoundedCornerShape(2.5.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    SfIcon(SfSymbol.MusicNote, null, tint = tint, size = 10.dp)
+                }
+            },
+            onClick = open,
+        )
+    }
+    if (artistActions.isNotEmpty()) {
+        items += GlasmioCascadingMenuItem(
+            title = stringResource(R.string.player_navigation_artist),
+            systemName = "microphone.dynamic.on.stand",
+            children = if (artistActions.size > 1) artistActions.map { (name, open) ->
+                GlasmioCascadingMenuItem(title = name, onClick = open)
+            } else emptyList(),
+            onClick = artistActions.first().second,
+        )
+    }
     GlasmioCascadingMenu(
         anchorBounds = anchorBounds,
+        menuAnchorState = menuAnchorState,
         items = items,
         headerActions = headerActions,
         useAccentIcons = false,

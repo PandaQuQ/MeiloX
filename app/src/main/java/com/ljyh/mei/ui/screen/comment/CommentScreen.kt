@@ -17,12 +17,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -38,7 +36,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -51,18 +49,24 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.paging.LoadState
 import androidx.paging.compose.collectAsLazyPagingItems
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCanvasBackdrop
+import com.kyant.shapes.Capsule
 import com.kyant.capsule.ContinuousRoundedRectangle
 import com.ljyh.mei.R
-import com.ljyh.mei.constants.CookieKey
-import com.ljyh.mei.constants.UserIdKey
 import com.ljyh.mei.data.network.Resource
 import io.github.neoruaa.glasmio.ui.GlasmioButton
+import io.github.neoruaa.glasmio.ui.GlasmioButtonSize
 import io.github.neoruaa.glasmio.glass.GlassEmphasis
 import io.github.neoruaa.glasmio.glass.GlassSurface
 import io.github.neoruaa.glasmio.glass.GlassSurfaceStyle
-import io.github.neoruaa.glasmio.scaffold.GlasmioPinnedPage
+import io.github.neoruaa.glasmio.glass.rememberSharedGlassBackdrop
+import io.github.neoruaa.glasmio.glass.trackBackdropPosition
+import com.ljyh.mei.ui.component.MeiloXProgressIndicator
+import com.ljyh.mei.ui.navigation.MeiloXPinnedPage
+import io.github.neoruaa.glasmio.scaffold.glasmioAdaptiveContent
+import io.github.neoruaa.glasmio.scaffold.glasmioHorizontalContentPadding
 import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.core.LocalGlassColors
 import io.github.neoruaa.glasmio.core.LocalGlassDimensions
@@ -73,18 +77,16 @@ import com.ljyh.mei.ui.local.LocalPlayerAwareWindowInsets
 import com.ljyh.mei.ui.screen.Screen
 import com.ljyh.mei.ui.screen.comment.component.CommentItem
 import com.ljyh.mei.ui.screen.comment.component.CommentSortAction
-import com.ljyh.mei.utils.rememberPreference
 
 @Composable
-fun CommentScreen(songId: String, viewModel: CommentViewModel = hiltViewModel()) {
+internal fun CommentScreen(target: CommentTarget, viewModel: CommentViewModel = hiltViewModel()) {
     val navController = LocalNavController.current
-    val context = LocalContext.current
+    val resources = LocalResources.current
     val density = LocalDensity.current
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
-    val currentUserId by rememberPreference(UserIdKey, "")
-    val cookie by rememberPreference(CookieKey, "")
-    val signedInUserId = currentUserId.toLongOrNull()?.takeIf { it > 0 && cookie.isNotBlank() }
+    val signedInUserId by viewModel.signedInUserId.collectAsState()
+    val providerId by viewModel.providerId.collectAsState()
     val sortType by viewModel.sortType.collectAsState()
     val total by viewModel.total.collectAsState()
     val composer by viewModel.composer.collectAsState()
@@ -93,11 +95,15 @@ fun CommentScreen(songId: String, viewModel: CommentViewModel = hiltViewModel())
     val expandedCommentId by viewModel.expandedCommentId.collectAsState()
     val floorComments by viewModel.floorComments.collectAsState()
     val pagingItems = viewModel.pagingData.collectAsLazyPagingItems()
-    val listState = key(songId, sortType) { rememberLazyListState() }
+    val listState = key(target, sortType) { rememberLazyListState() }
     val focusRequester = remember { FocusRequester() }
     val snackbar = remember { SnackbarHostState() }
     val backdrop = rememberLayerBackdrop()
     val background = LocalGlassColors.current.groupedBackground
+    // Match floating search: composite the untouched page canvas with the live foreground.
+    // The input and send button stay outside their own optical source.
+    val baseBackdrop = rememberCanvasBackdrop { drawRect(background) }
+    val composerBackdrop = rememberSharedGlassBackdrop(baseBackdrop, backdrop)
     val defaultComposerHeight = LocalGlassDimensions.current.controlHeight
     var composerHeight by remember(defaultComposerHeight) { mutableStateOf(defaultComposerHeight) }
     val blurDistancePx = with(density) { 56.dp.toPx() }
@@ -107,16 +113,16 @@ fun CommentScreen(songId: String, viewModel: CommentViewModel = hiltViewModel())
             else (listState.firstVisibleItemScrollOffset / blurDistancePx).coerceIn(0f, 1f)
         }
     }
-    LaunchedEffect(songId, signedInUserId, cookie) { viewModel.setContext(songId, signedInUserId, cookie) }
-    LaunchedEffect(viewModel) {
+    LaunchedEffect(target) { viewModel.openContext(target) }
+    LaunchedEffect(viewModel, resources) {
         viewModel.events.collect { event ->
             when (event) {
                 CommentEvent.Published -> {
                     focusManager.clearFocus()
                     keyboard?.hide()
-                    snackbar.showSnackbar(context.getString(R.string.comment_published))
+                    snackbar.showSnackbar(resources.getString(R.string.comment_published))
                 }
-                is CommentEvent.LikeFailed -> snackbar.showSnackbar(context.getString(R.string.comment_action_failed, event.message))
+                is CommentEvent.LikeFailed -> snackbar.showSnackbar(resources.getString(R.string.comment_action_failed, event.message))
             }
         }
     }
@@ -129,22 +135,32 @@ fun CommentScreen(songId: String, viewModel: CommentViewModel = hiltViewModel())
     val insets = LocalPlayerAwareWindowInsets.current.asPaddingValues()
     val keyboardBottom = with(density) { WindowInsets.ime.getBottom(this).toDp() }
     val bottomPadding = maxOf(insets.calculateBottomPadding(), keyboardBottom)
-    val signIn = { Screen.NeteaseLogin.navigate(navController) }
+    val signIn: () -> Unit = {
+        val source = providerId
+        if (source == com.ljyh.mei.source.api.ProviderIds.NETEASE) {
+            Screen.NeteaseLogin.navigate(navController) { addQuery("providerId", android.net.Uri.encode(source)) }
+        } else if (source != null) {
+            Screen.SourceAccount.navigate(navController) { addPath(android.net.Uri.encode(source)) }
+        }
+    }
 
-    GlasmioPinnedPage(
-        title = if (total > 0) stringResource(R.string.comment_title_count, total) else stringResource(R.string.comment_title),
-        bottomPadding = bottomPadding,
-        topBarBlurProgress = if (pagingItems.itemCount > 0) topBarBlurProgress else 0f,
-        onNavigateBack = { navController.popBackStack() },
-        actions = { CommentSortAction(sortType, viewModel::setSortType) },
-    ) { paddingValues ->
-        Box(Modifier.fillMaxSize()) {
+    val sortAction = CommentSortAction(sortType, viewModel::setSortType)
+    Box(Modifier.fillMaxSize()) {
+        MeiloXPinnedPage(
+            title = if (total > 0) stringResource(R.string.comment_title_count, total) else stringResource(R.string.comment_title),
+            bottomPadding = bottomPadding + composerHeight + 16.dp,
+            scrollBarState = listState,
+            topBarBlurProgress = if (pagingItems.itemCount > 0) topBarBlurProgress else 0f,
+            onNavigateBack = { navController.popBackStack() },
+            actions = { listOf(sortAction) },
+            backgroundColor = background,
+        ) { paddingValues ->
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize().layerBackdrop(backdrop).background(background),
+                modifier = Modifier.fillMaxSize().layerBackdrop(backdrop).trackBackdropPosition(backdrop),
                 contentPadding = PaddingValues(
                     top = paddingValues.calculateTopPadding() + 8.dp,
-                    bottom = paddingValues.calculateBottomPadding() + composerHeight + 16.dp,
+                    bottom = paddingValues.calculateBottomPadding(),
                 ),
             ) {
                 items(count = pagingItems.itemCount, key = { index -> pagingItems.peek(index)?.commentId ?: index }) { index ->
@@ -167,7 +183,7 @@ fun CommentScreen(songId: String, viewModel: CommentViewModel = hiltViewModel())
                 if (pagingItems.loadState.refresh is LoadState.Loading || pagingItems.loadState.append is LoadState.Loading) {
                     item {
                         Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                            MeiloXProgressIndicator(size = 24.dp)
                         }
                     }
                 }
@@ -175,7 +191,11 @@ fun CommentScreen(songId: String, viewModel: CommentViewModel = hiltViewModel())
                     item {
                         Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(stringResource(R.string.load_failed), color = MaterialTheme.colorScheme.error)
-                            TextButton(onClick = pagingItems::retry) { Text(stringResource(R.string.comment_retry)) }
+                            GlasmioButton(
+                                onClick = pagingItems::retry,
+                                modifier = Modifier.padding(top = 8.dp),
+                                size = GlasmioButtonSize.Medium,
+                            ) { Text(stringResource(R.string.comment_retry)) }
                         }
                     }
                 } else if (pagingItems.loadState.refresh is LoadState.NotLoading && pagingItems.itemCount == 0) {
@@ -188,104 +208,105 @@ fun CommentScreen(songId: String, viewModel: CommentViewModel = hiltViewModel())
                     }
                 }
             }
-            Column(
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 20.dp)
-                    .padding(bottom = bottomPadding + 8.dp)
-                    .onSizeChanged { composerHeight = with(density) { it.height.toDp() } },
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+        }
+        Column(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                .padding(glasmioHorizontalContentPadding(PaddingValues(horizontal = 20.dp)))
+                .padding(bottom = bottomPadding + 8.dp)
+                .onSizeChanged { composerHeight = with(density) { it.height.toDp() } },
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.Bottom,
             ) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.Bottom,
-                ) {
-                    if (signedInUserId == null) {
-                        GlassSurface(
-                            modifier = Modifier.weight(1f),
-                            shape = ContinuousRoundedRectangle(50),
-                            style = GlassSurfaceStyle.Navigation,
-                            backdrop = backdrop,
-                        ) {
-                            Text(
-                                stringResource(R.string.comment_login_hint),
-                                style = IosTypography.body,
-                                color = LocalGlassColors.current.secondaryContent,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp),
-                            )
-                        }
-                        GlasmioButton(
-                            onClick = signIn,
-                            emphasis = GlassEmphasis.Prominent,
-                            style = GlassSurfaceStyle.Navigation,
-                            backdrop = backdrop,
-                        ) {
-                            Text(stringResource(R.string.comment_sign_in))
-                        }
-                    } else {
-                        GlassSurface(
-                            modifier = Modifier.weight(1f),
-                            shape = ContinuousRoundedRectangle(24.dp),
-                            style = GlassSurfaceStyle.Navigation,
-                            backdrop = backdrop,
-                        ) {
-                            Column(Modifier.fillMaxWidth()) {
-                                composer.replyTarget?.let { target ->
-                                    Row(
-                                        Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
+                if (signedInUserId == null) {
+                    GlassSurface(
+                        modifier = Modifier.weight(1f),
+                        shape = Capsule(),
+                        style = GlassSurfaceStyle.Navigation,
+                        backdrop = composerBackdrop,
+                    ) {
+                        Text(
+                            stringResource(R.string.comment_login_hint),
+                            style = IosTypography.body,
+                            color = LocalGlassColors.current.secondaryContent,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp),
+                        )
+                    }
+                    GlasmioButton(
+                        onClick = signIn,
+                        emphasis = GlassEmphasis.Prominent,
+                        style = GlassSurfaceStyle.Navigation,
+                        backdrop = composerBackdrop,
+                    ) {
+                        Text(stringResource(R.string.comment_sign_in))
+                    }
+                } else {
+                    GlassSurface(
+                        modifier = Modifier.weight(1f),
+                        shape = ContinuousRoundedRectangle(24.dp),
+                        style = GlassSurfaceStyle.Navigation,
+                        backdrop = composerBackdrop,
+                    ) {
+                        Column(Modifier.fillMaxWidth()) {
+                            composer.replyTarget?.let { target ->
+                                Row(
+                                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        stringResource(R.string.comment_replying_to, target.nickname) + " · " + target.content,
+                                        modifier = Modifier.weight(1f),
+                                        style = IosTypography.caption,
+                                        color = LocalGlassColors.current.accent,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Box(
+                                        Modifier.size(44.dp).clickable(enabled = !composer.isSending, role = Role.Button, onClick = viewModel::cancelReply),
+                                        contentAlignment = Alignment.Center,
                                     ) {
-                                        Text(
-                                            stringResource(R.string.comment_replying_to, target.nickname) + " · " + target.content,
-                                            modifier = Modifier.weight(1f),
-                                            style = IosTypography.caption,
-                                            color = LocalGlassColors.current.accent,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Box(
-                                            Modifier.size(44.dp).clickable(enabled = !composer.isSending, role = Role.Button, onClick = viewModel::cancelReply),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            SfIcon(SfSymbol.Close, stringResource(R.string.comment_cancel_reply), size = 16.dp, tint = LocalGlassColors.current.secondaryContent)
-                                        }
+                                        SfIcon(SfSymbol.Close, stringResource(R.string.comment_cancel_reply), size = 16.dp, tint = LocalGlassColors.current.secondaryContent)
                                     }
                                 }
-                                val placeholder = stringResource(R.string.comment_placeholder)
-                                BasicTextField(
-                                    value = composer.draft,
-                                    onValueChange = viewModel::updateDraft,
-                                    readOnly = composer.isSending,
-                                    minLines = 1,
-                                    maxLines = 4,
-                                    textStyle = IosTypography.body.copy(color = LocalGlassColors.current.content),
-                                    cursorBrush = SolidColor(LocalGlassColors.current.accent),
-                                    modifier = Modifier.fillMaxWidth().focusRequester(focusRequester)
-                                        .padding(horizontal = 16.dp, vertical = 13.dp)
-                                        .semantics { contentDescription = placeholder },
-                                    decorationBox = { inner ->
-                                        if (composer.draft.isEmpty()) Text(placeholder, style = IosTypography.body, color = LocalGlassColors.current.secondaryContent)
-                                        inner()
-                                    },
-                                )
                             }
-                        }
-                        GlasmioButton(
-                            onClick = viewModel::publish,
-                            enabled = composer.canSend,
-                            emphasis = GlassEmphasis.Prominent,
-                            style = GlassSurfaceStyle.Navigation,
-                            backdrop = backdrop,
-                        ) {
-                            if (composer.isSending) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                            else Text(stringResource(R.string.send))
+                            val placeholder = stringResource(R.string.comment_placeholder)
+                            BasicTextField(
+                                value = composer.draft,
+                                onValueChange = viewModel::updateDraft,
+                                readOnly = composer.isSending,
+                                minLines = 1,
+                                maxLines = 4,
+                                textStyle = IosTypography.body.copy(color = LocalGlassColors.current.content),
+                                cursorBrush = SolidColor(LocalGlassColors.current.accent),
+                                modifier = Modifier.fillMaxWidth().focusRequester(focusRequester)
+                                    .padding(horizontal = 16.dp, vertical = 13.dp)
+                                    .semantics { contentDescription = placeholder },
+                                decorationBox = { inner ->
+                                    if (composer.draft.isEmpty()) Text(placeholder, style = IosTypography.body, color = LocalGlassColors.current.secondaryContent)
+                                    inner()
+                                },
+                            )
                         }
                     }
-                }
-                composer.error?.let { message ->
-                    Text(stringResource(R.string.comment_send_failed, message), color = MaterialTheme.colorScheme.error, style = IosTypography.caption, modifier = Modifier.padding(horizontal = 16.dp))
+                    GlasmioButton(
+                        onClick = viewModel::publish,
+                        enabled = composer.canSend,
+                        emphasis = GlassEmphasis.Prominent,
+                        style = GlassSurfaceStyle.Navigation,
+                        backdrop = composerBackdrop,
+                    ) {
+                        if (composer.isSending) MeiloXProgressIndicator(size = 18.dp)
+                        else Text(stringResource(R.string.send))
+                    }
                 }
             }
-            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = bottomPadding + composerHeight + 16.dp))
+            composer.error?.let { message ->
+                Text(stringResource(R.string.comment_send_failed, message), color = MaterialTheme.colorScheme.error, style = IosTypography.caption, modifier = Modifier.padding(horizontal = 16.dp))
+            }
         }
+        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).glasmioAdaptiveContent().padding(bottom = bottomPadding + composerHeight + 16.dp))
     }
 }

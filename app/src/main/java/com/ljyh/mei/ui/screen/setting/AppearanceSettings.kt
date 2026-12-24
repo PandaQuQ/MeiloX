@@ -1,62 +1,54 @@
 package com.ljyh.mei.ui.screen.setting
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import com.ljyh.mei.R
-import com.ljyh.mei.constants.AccompanimentLyricTextBoldKey
 import com.ljyh.mei.constants.AccentColorKey
-import com.ljyh.mei.constants.AccompanimentLyricTextSizeKey
-import com.ljyh.mei.constants.CoverStyle
-import com.ljyh.mei.constants.CoverStyleKey
 import com.ljyh.mei.constants.ColorfulDetailBackgroundsKey
-import com.ljyh.mei.constants.DebugKey
 import com.ljyh.mei.constants.DefaultAccentColorArgb
 import com.ljyh.mei.constants.DefaultInterfaceLetterSpacing
 import com.ljyh.mei.constants.MaxInterfaceLetterSpacing
-import com.ljyh.mei.constants.DynamicThemeKey
+import com.ljyh.mei.constants.AppAppearance
+import com.ljyh.mei.constants.AppAppearanceKey
+import com.ljyh.mei.constants.ThemeColorMode
+import com.ljyh.mei.constants.ThemeColorModeKey
 import com.ljyh.mei.constants.InterfaceLetterSpacingKey
-import com.ljyh.mei.constants.LyricTextSize
 import com.ljyh.mei.constants.MeshFlowSpeedKey
 import com.ljyh.mei.constants.MeshLowFreqVolumeKey
-import com.ljyh.mei.constants.MeshPlayingKey
+import com.ljyh.mei.constants.MeshAnimationMode
+import com.ljyh.mei.constants.MeshAnimationModeKey
 import com.ljyh.mei.constants.MeshRenderScaleKey
-import com.ljyh.mei.constants.MeshStaticModeKey
 import com.ljyh.mei.constants.MeshSubdivisionKey
-import com.ljyh.mei.constants.NormalLyricTextBoldKey
-import com.ljyh.mei.constants.NormalLyricTextSizeKey
 import com.ljyh.mei.constants.OriginalCoverKey
-import com.ljyh.mei.constants.PlayerStyle
 import com.ljyh.mei.constants.LibraryStyle
 import com.ljyh.mei.constants.LibraryStyleKey
 import com.ljyh.mei.constants.LibraryDefaultPageKey
 import com.ljyh.mei.constants.KeepBottomBarExpandedKey
+import com.ljyh.mei.constants.MergeNavigationSearchKey
+import com.ljyh.mei.constants.HorizontalSafeAreaEnabledKey
 import com.ljyh.mei.constants.BottomFloatingContentExtraSpacingKey
 import com.ljyh.mei.constants.DefaultBottomFloatingContentExtraSpacing
 import com.ljyh.mei.constants.MaxBottomFloatingContentExtraSpacing
+import com.ljyh.mei.constants.GlassHdrEffectsKey
 import com.ljyh.mei.constants.LiquidGlassEnabledKey
 import com.ljyh.mei.constants.ReduceTransparencyKey
 import com.ljyh.mei.constants.PredictiveBackAnimationEnabledKey
@@ -64,57 +56,56 @@ import com.ljyh.mei.constants.PodcastsEnabledKey
 import com.ljyh.mei.constants.DownloadsEnabledKey
 import com.ljyh.mei.constants.CloudMusicEnabledKey
 import com.ljyh.mei.constants.ListeningHistoryEnabledKey
+import com.ljyh.mei.ui.screen.Screen
+import io.github.neoruaa.glasmio.core.LocalGlassAppearance
 import com.ljyh.mei.constants.PlayerKeepScreenOnKey
-import com.ljyh.mei.constants.PlayerStyleKey
 import com.ljyh.mei.constants.PlaylistCoverStyle
 import com.ljyh.mei.constants.PlaylistCoverStyleKey
 import com.ljyh.mei.constants.PlaylistTrackTableHeaderKey
 import com.ljyh.mei.constants.ProgressBarStyle
 import com.ljyh.mei.constants.ProgressBarStyleKey
-import com.ljyh.mei.constants.TabletAnimationStyle
-import com.ljyh.mei.constants.TabletAnimationStyleKey
-import io.github.neoruaa.glasmio.ui.GlasmioCard
-import io.github.neoruaa.glasmio.ui.GlasmioIconButton
 import io.github.neoruaa.glasmio.ui.GlasmioSlider
-import io.github.neoruaa.glasmio.ui.GlasmioSwitch
-import io.github.neoruaa.glasmio.icons.SfIcon
-import io.github.neoruaa.glasmio.icons.SfSymbol
+import com.ljyh.mei.ui.component.MeiloXSwitch
 import io.github.neoruaa.glasmio.ui.GlasmioColorPicker
 import io.github.neoruaa.glasmio.ui.GlasmioColorPickerLabels
-import io.github.neoruaa.glasmio.scaffold.GlasmioPinnedListPage
-import io.github.neoruaa.glasmio.ui.GlasmioPopUpButton
-import io.github.neoruaa.glasmio.core.IosTypography
+import com.ljyh.mei.ui.navigation.MeiloXPinnedListPage
+import com.ljyh.mei.ui.local.LocalAppPreferences
 import com.ljyh.mei.ui.local.LocalNavController
 import com.ljyh.mei.ui.local.LocalPlayerAwareWindowInsets
 import com.ljyh.mei.ui.navigation.ContentFeature
 import com.ljyh.mei.ui.navigation.LibraryPage
+import com.ljyh.mei.utils.dataStore
 import com.ljyh.mei.utils.rememberEnumPreference
 import com.ljyh.mei.utils.rememberPreference
+import io.github.neoruaa.glasmio.glass.render.isRuntimeShaderSupported
 import kotlin.math.roundToInt
+import androidx.datastore.preferences.core.edit
+import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AppearanceSettings(
-    @Suppress("UNUSED_PARAMETER") scrollBehavior: TopAppBarScrollBehavior,
-) {
+fun AppearanceSettings() {
     val navController = LocalNavController.current
     val insets = LocalPlayerAwareWindowInsets.current.asPaddingValues()
-    val (dynamicTheme, setDynamicTheme) = rememberPreference(DynamicThemeKey, false)
+    val (appearance, setAppearance) = rememberEnumPreference(AppAppearanceKey, AppAppearance.System)
+    val (themeColorMode, setThemeColorMode) = rememberEnumPreference(ThemeColorModeKey, ThemeColorMode.Default)
+    val customAccent = LocalAppPreferences.current?.get(AccentColorKey)
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val (colorfulDetailBackgrounds, setColorfulDetailBackgrounds) =
         rememberPreference(ColorfulDetailBackgroundsKey, true)
-    val (accentColorArgb, setAccentColorArgb) = rememberPreference(AccentColorKey, DefaultAccentColorArgb)
     val (letterSpacing, setLetterSpacing) = rememberPreference(InterfaceLetterSpacingKey, DefaultInterfaceLetterSpacing)
-    val customAccent = accentColorArgb != DefaultAccentColorArgb
     var showColorPicker by remember { mutableStateOf(false) }
-    val (playlistStyle, setPlaylistStyle) = rememberEnumPreference(PlaylistCoverStyleKey, PlaylistCoverStyle.Cover)
+    val (playlistStyle, setPlaylistStyle) = rememberEnumPreference(PlaylistCoverStyleKey, PlaylistCoverStyle.Combination)
     val (playlistHeader, setPlaylistHeader) = rememberPreference(PlaylistTrackTableHeaderKey, false)
     val (libraryStyle, setLibraryStyle) = rememberEnumPreference(LibraryStyleKey, LibraryStyle.Default)
     val (libraryDefaultPage, setLibraryDefaultPage) = rememberPreference(LibraryDefaultPageKey, "")
+    val (mergeNavigationSearch, setMergeNavigationSearch) = rememberPreference(MergeNavigationSearchKey, false)
     val (keepBottomBarExpanded, setKeepBottomBarExpanded) = rememberPreference(KeepBottomBarExpandedKey, false)
+    val (horizontalSafeAreaEnabled, setHorizontalSafeAreaEnabled) =
+        rememberPreference(HorizontalSafeAreaEnabledKey, true)
     val (bottomFloatingExtraSpacing, setBottomFloatingExtraSpacing) =
         rememberPreference(BottomFloatingContentExtraSpacingKey, DefaultBottomFloatingContentExtraSpacing)
-    val (liquidGlassEnabled, setLiquidGlassEnabled) = rememberPreference(LiquidGlassEnabledKey, true)
-    val (reduceTransparency, setReduceTransparency) = rememberPreference(ReduceTransparencyKey, false)
+    val shaderEffectsSupported = isRuntimeShaderSupported()
     val (predictiveBackAnimation, setPredictiveBackAnimation) =
         rememberPreference(PredictiveBackAnimationEnabledKey, true)
     val podcastsEnabled by rememberPreference(PodcastsEnabledKey, true)
@@ -122,7 +113,7 @@ fun AppearanceSettings(
     val cloudMusicEnabled by rememberPreference(CloudMusicEnabledKey, true)
     val historyEnabled by rememberPreference(ListeningHistoryEnabledKey, true)
     val libraryDefaultPages = LibraryPage.entries.filter { page ->
-        when (page.requiredFeature) {
+        page != LibraryPage.Artists && when (page.requiredFeature) {
             ContentFeature.Podcasts -> podcastsEnabled && libraryStyle == LibraryStyle.AppleMusic
             ContentFeature.Downloads -> downloadsEnabled
             ContentFeature.CloudMusic -> cloudMusicEnabled
@@ -135,48 +126,63 @@ fun AppearanceSettings(
         libraryDefaultPage in libraryDefaultPages -> libraryDefaultPage
         else -> ""
     }
-    val (playerStyle, setPlayerStyle) = rememberEnumPreference(PlayerStyleKey, PlayerStyle.AppleMusic)
     val (keepScreenOn, setKeepScreenOn) = rememberPreference(PlayerKeepScreenOnKey, false)
     val (originalCover, setOriginalCover) = rememberPreference(OriginalCoverKey, false)
-    val (coverStyle, setCoverStyle) = rememberEnumPreference(CoverStyleKey, CoverStyle.Square)
     val (progressStyle, setProgressStyle) = rememberEnumPreference(ProgressBarStyleKey, ProgressBarStyle.LINEAR)
-    val (tabletAnimation, setTabletAnimation) = rememberEnumPreference(TabletAnimationStyleKey, TabletAnimationStyle.FLIP_3D)
     val (meshFlowSpeed, setMeshFlowSpeed) = rememberPreference(MeshFlowSpeedKey, 0.25f)
     val (meshRenderScale, setMeshRenderScale) = rememberPreference(MeshRenderScaleKey, 0.75f)
     val (meshLowFrequency, setMeshLowFrequency) = rememberPreference(MeshLowFreqVolumeKey, 0.1f)
     val (meshSubdivision, setMeshSubdivision) = rememberPreference(MeshSubdivisionKey, 50)
-    val (meshStatic, setMeshStatic) = rememberPreference(MeshStaticModeKey, false)
-    val (meshPlaying, setMeshPlaying) = rememberPreference(MeshPlayingKey, true)
-    val (primarySize, setPrimarySize) = rememberEnumPreference(NormalLyricTextSizeKey, LyricTextSize.Size28)
-    val (primaryBold, setPrimaryBold) = rememberPreference(NormalLyricTextBoldKey, true)
-    val (secondarySize, setSecondarySize) = rememberEnumPreference(AccompanimentLyricTextSizeKey, LyricTextSize.Size18)
-    val (secondaryBold, setSecondaryBold) = rememberPreference(AccompanimentLyricTextBoldKey, true)
-    val (debug, setDebug) = rememberPreference(DebugKey, false)
+    val (meshAnimationMode, setMeshAnimationMode) =
+        rememberEnumPreference(MeshAnimationModeKey, MeshAnimationMode.FollowPlayback)
 
-    GlasmioPinnedListPage(
+    MeiloXPinnedListPage(
         title = stringResource(R.string.appearance_settings),
         onNavigateBack = navController::navigateUp,
         bottomPadding = insets.calculateBottomPadding(),
     ) {
         item {
             SettingsGroup(stringResource(R.string.appearance_theme)) {
-                AppearanceToggle(R.string.appearance_dynamic_theme, R.string.appearance_dynamic_theme_description, "paintpalette", dynamicTheme, setDynamicTheme)
-                AppearanceChoice(
-                    R.string.appearance_accent_color,
-                    "paintpalette.fill",
-                    customAccent,
-                    listOf(false, true),
-                    { isCustom ->
+                SettingsChoice(
+                    R.string.general_theme,
+                    when (appearance) {
+                        AppAppearance.System -> "circle.lefthalf.filled"
+                        AppAppearance.Light -> "sun.max.fill"
+                        AppAppearance.Dark -> "moon.fill"
+                    },
+                    appearance,
+                    AppAppearance.entries,
+                    { value ->
                         stringResource(
-                            if (isCustom) R.string.appearance_accent_custom
-                            else R.string.appearance_accent_default,
+                            when (value) {
+                                AppAppearance.System -> R.string.general_theme_system
+                                AppAppearance.Light -> R.string.general_theme_light
+                                AppAppearance.Dark -> R.string.general_theme_dark
+                            },
                         )
                     },
-                    { isCustom ->
-                        if (isCustom) showColorPicker = true
-                        else setAccentColorArgb(DefaultAccentColorArgb)
+                    setAppearance,
+                )
+                SettingsChoice(
+                    R.string.appearance_theme_color,
+                    "paintpalette.fill",
+                    themeColorMode,
+                    ThemeColorMode.entries,
+                    { value ->
+                        stringResource(
+                            when (value) {
+                                ThemeColorMode.Default -> R.string.appearance_accent_default
+                                ThemeColorMode.Artwork -> R.string.appearance_accent_dynamic
+                                ThemeColorMode.Custom -> R.string.appearance_accent_custom
+                            },
+                        )
                     },
-                    enabled = !dynamicTheme,
+                    { value ->
+                        if (value != ThemeColorMode.Custom || customAccent != null) {
+                            setThemeColorMode(value)
+                        }
+                        if (value == ThemeColorMode.Custom) showColorPicker = true
+                    },
                 )
                 AppearanceToggle(
                     R.string.appearance_colorful_detail_backgrounds,
@@ -185,11 +191,20 @@ fun AppearanceSettings(
                     colorfulDetailBackgrounds,
                     setColorfulDetailBackgrounds,
                 )
-                AppearanceLetterSpacing(letterSpacing, setLetterSpacing)
             }
         }
         item {
             SettingsGroup(stringResource(R.string.appearance_interface)) {
+                SettingsEntry(stringResource(R.string.appearance_liquid_glass), LiquidGlassClearSymbol) {
+                    Screen.LiquidGlassSettings.navigate(navController)
+                }
+                AppearanceToggle(
+                    R.string.appearance_merge_navigation_search,
+                    null,
+                    "magnifyingglass",
+                    mergeNavigationSearch,
+                    setMergeNavigationSearch,
+                )
                 AppearanceToggle(
                     R.string.appearance_fixed_bottom_bar,
                     R.string.appearance_fixed_bottom_bar_description,
@@ -198,20 +213,13 @@ fun AppearanceSettings(
                     setKeepBottomBarExpanded,
                 )
                 AppearanceBottomFloatingSpacing(bottomFloatingExtraSpacing, setBottomFloatingExtraSpacing)
+                AppearanceLetterSpacing(letterSpacing, setLetterSpacing)
                 AppearanceToggle(
-                    R.string.appearance_liquid_glass,
-                    R.string.appearance_liquid_glass_description,
-                    "square.on.square",
-                    liquidGlassEnabled,
-                    setLiquidGlassEnabled,
-                    enabled = !reduceTransparency,
-                )
-                AppearanceToggle(
-                    R.string.appearance_reduce_transparency,
-                    R.string.appearance_reduce_transparency_description,
-                    "circle.lefthalf.filled",
-                    reduceTransparency,
-                    setReduceTransparency,
+                    R.string.appearance_horizontal_safe_area,
+                    null,
+                    "arrow.left.and.right",
+                    horizontalSafeAreaEnabled,
+                    setHorizontalSafeAreaEnabled,
                 )
                 AppearanceToggle(
                     R.string.appearance_predictive_back,
@@ -224,12 +232,12 @@ fun AppearanceSettings(
         }
         item {
             SettingsGroup(stringResource(R.string.app_tab_library)) {
-                AppearanceChoice(
+                SettingsChoice(
                     R.string.appearance_library_style, "music.note.list", libraryStyle, LibraryStyle.entries,
                     { if (it == LibraryStyle.AppleMusic) "Apple Music" else stringResource(R.string.appearance_accent_default) },
                     setLibraryStyle,
                 )
-                AppearanceChoice(
+                SettingsChoice(
                     R.string.appearance_library_default_page,
                     "music.note.list",
                     displayedLibraryDefaultPage,
@@ -244,7 +252,7 @@ fun AppearanceSettings(
         }
         item {
             SettingsGroup(stringResource(R.string.appearance_playlist)) {
-                AppearanceChoice(
+                SettingsChoice(
                     R.string.appearance_playlist_cover,
                     "photo.stack",
                     playlistStyle,
@@ -261,10 +269,6 @@ fun AppearanceSettings(
         }
         item {
             SettingsGroup(stringResource(R.string.appearance_player)) {
-                AppearanceChoice(
-                    R.string.appearance_player_style, "music.note.house", playerStyle, PlayerStyle.entries,
-                    { if (it == PlayerStyle.AppleMusic) "Apple Music" else stringResource(R.string.appearance_player_classic) }, setPlayerStyle,
-                )
                 AppearanceToggle(
                     R.string.appearance_keep_screen_on,
                     R.string.appearance_keep_screen_on_description,
@@ -273,58 +277,55 @@ fun AppearanceSettings(
                     setKeepScreenOn,
                 )
                 AppearanceToggle(R.string.appearance_original_cover, R.string.appearance_original_cover_description, "photo", originalCover, setOriginalCover)
-                AppearanceChoice(
-                    R.string.appearance_song_cover, "square.on.circle", coverStyle, CoverStyle.entries,
-                    { if (it == CoverStyle.Circle) stringResource(R.string.appearance_circle) else stringResource(R.string.appearance_square) },
-                    setCoverStyle, enabled = playerStyle == PlayerStyle.Classic,
-                )
-                AppearanceChoice(
+                SettingsChoice(
                     R.string.appearance_progress_style, "waveform.path", progressStyle, ProgressBarStyle.entries,
                     { if (it == ProgressBarStyle.WAVE) stringResource(R.string.appearance_progress_wave) else stringResource(R.string.appearance_progress_linear) }, setProgressStyle,
                 )
-                AppearanceChoice(
-                    R.string.appearance_tablet_animation, "rectangle.landscape.rotate", tabletAnimation, TabletAnimationStyle.entries,
-                    { style -> stringResource(when (style) {
-                        TabletAnimationStyle.SLIDE -> R.string.appearance_animation_slide
-                        TabletAnimationStyle.CROSSFADE -> R.string.appearance_animation_crossfade
-                        TabletAnimationStyle.ZOOM -> R.string.appearance_animation_zoom
-                        TabletAnimationStyle.FLIP_3D -> R.string.appearance_animation_flip
-                    }) }, setTabletAnimation,
+            }
+        }
+        item {
+            SettingsGroup(
+                title = stringResource(R.string.appearance_fluid_background),
+                footer = if (shaderEffectsSupported) null else stringResource(R.string.legacy_appearance_fluid_description),
+            ) {
+                SettingsChoice(
+                    R.string.appearance_background_animation,
+                    "play.circle",
+                    if (shaderEffectsSupported) meshAnimationMode else MeshAnimationMode.Static,
+                    MeshAnimationMode.entries,
+                    { mode ->
+                        stringResource(
+                            when (mode) {
+                                MeshAnimationMode.FollowPlayback -> R.string.appearance_background_follow_playback
+                                MeshAnimationMode.Always -> R.string.appearance_background_always_flow
+                                MeshAnimationMode.Static -> R.string.appearance_background_static
+                            },
+                        )
+                    },
+                    setMeshAnimationMode,
+                    enabled = shaderEffectsSupported,
                 )
-            }
-        }
-        item {
-            SettingsGroup(stringResource(R.string.appearance_fluid_background)) {
-                AppearanceFloatChoice(R.string.appearance_flow_speed, "gauge.with.dots.needle.33percent", meshFlowSpeed, listOf(.05f, .1f, .15f, .25f, .5f), setMeshFlowSpeed)
-                AppearanceFloatChoice(R.string.appearance_render_scale, "eye", meshRenderScale, listOf(.25f, .5f, .75f, 1f), setMeshRenderScale)
-                AppearanceFloatChoice(R.string.appearance_beat_sensitivity, "waveform.path.ecg", meshLowFrequency, listOf(0f, .1f, .2f, .3f, .4f, .5f), setMeshLowFrequency)
-                AppearanceChoice(R.string.appearance_mesh_subdivision, "circle.grid.2x2.fill", meshSubdivision, (1..8).map { it * 10 }, { it.toString() }, setMeshSubdivision)
-                AppearanceToggle(R.string.appearance_static_mode, R.string.appearance_static_mode_description, "pause.circle", meshStatic, setMeshStatic)
-                AppearanceToggle(R.string.appearance_background_animation, R.string.appearance_background_animation_description, "play.circle", meshPlaying, setMeshPlaying)
-            }
-        }
-        item {
-            SettingsGroup(stringResource(R.string.appearance_lyrics)) {
-                AppearanceToggle(R.string.appearance_primary_bold, null, "bold", primaryBold, setPrimaryBold)
-                AppearanceChoice(R.string.appearance_primary_size, "textformat.size", primarySize, LyricTextSize.entries, { "${it.text} sp" }, setPrimarySize)
-                AppearanceToggle(R.string.appearance_secondary_bold, null, "bold", secondaryBold, setSecondaryBold)
-                AppearanceChoice(R.string.appearance_secondary_size, "textformat.size", secondarySize, LyricTextSize.entries, { "${it.text} sp" }, setSecondarySize)
-            }
-        }
-        item {
-            SettingsGroup(stringResource(R.string.appearance_diagnostics)) {
-                AppearanceToggle(R.string.appearance_player_debug, R.string.appearance_player_debug_description, "ladybug", debug, setDebug)
+                AppearanceFloatChoice(R.string.appearance_flow_speed, "gauge.with.dots.needle.33percent", meshFlowSpeed, listOf(.05f, .1f, .15f, .25f, .5f), setMeshFlowSpeed, enabled = shaderEffectsSupported)
+                AppearanceFloatChoice(R.string.appearance_render_scale, "eye", meshRenderScale, listOf(.25f, .5f, .75f, 1f), setMeshRenderScale, enabled = shaderEffectsSupported)
+                AppearanceFloatChoice(R.string.appearance_beat_sensitivity, "waveform.path.ecg", meshLowFrequency, listOf(0f, .1f, .2f, .3f, .4f, .5f), setMeshLowFrequency, enabled = shaderEffectsSupported)
+                val displayedMeshSubdivision = ((meshSubdivision.coerceIn(10, 50) + 5) / 10) * 10
+                SettingsChoice(R.string.appearance_mesh_subdivision, "circle.grid.2x2.fill", displayedMeshSubdivision, (1..5).map { it * 10 }, { it.toString() }, setMeshSubdivision, enabled = shaderEffectsSupported)
             }
         }
     }
     GlasmioColorPicker(
         visible = showColorPicker,
-        selectedColor = androidx.compose.ui.graphics.Color(accentColorArgb.toInt()),
+        selectedColor = Color((customAccent ?: DefaultAccentColorArgb).toInt()),
         onColorSelected = { color ->
-            setAccentColorArgb(color.toArgb().toLong() and 0xFFFFFFFFL)
+            scope.launch {
+                context.dataStore.edit { preferences ->
+                    preferences[AccentColorKey] = color.toArgb().toLong() and 0xFFFFFFFFL
+                    preferences[ThemeColorModeKey] = ThemeColorMode.Custom.name
+                }
+            }
         },
         onDismiss = { showColorPicker = false },
-        title = stringResource(R.string.appearance_accent_color),
+        title = stringResource(R.string.appearance_theme_color),
         labels = GlasmioColorPickerLabels(
             grid = stringResource(R.string.color_picker_grid),
             spectrum = stringResource(R.string.color_picker_spectrum),
@@ -344,28 +345,21 @@ private fun AppearanceLetterSpacing(savedSpacing: Float, setSpacing: (Float) -> 
     val title = stringResource(R.string.appearance_letter_spacing)
     val valueLabel = stringResource(R.string.appearance_letter_spacing_value, displayedSpacing)
 
-    GlasmioCard(Modifier.fillMaxWidth()) {
-        Column(Modifier.fillMaxWidth().padding(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                SfIcon("textformat.size", null)
-                Text(title, Modifier.weight(1f).padding(horizontal = 13.dp))
-                Text(valueLabel, style = IosTypography.subheadline, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            GlasmioSlider(
-                value = displayedSpacing,
-                onValueChange = { draftSpacing = it },
-                onValueChangeFinished = {
-                    val rounded = ((draftSpacing ?: spacing) * 10f).roundToInt() / 10f
-                    draftSpacing = rounded
-                    setSpacing(rounded)
-                },
-                valueRange = 0f..MaxInterfaceLetterSpacing,
-                modifier = Modifier.padding(horizontal = 10.dp).semantics {
-                    contentDescription = title
-                    stateDescription = valueLabel
-                },
-            )
-        }
+    SettingsSliderRow(title = title, symbol = "textformat.size", valueLabel = valueLabel) {
+        GlasmioSlider(
+            value = displayedSpacing,
+            onValueChange = { draftSpacing = it },
+            onValueChangeFinished = {
+                val rounded = ((draftSpacing ?: spacing) * 10f).roundToInt() / 10f
+                draftSpacing = rounded
+                setSpacing(rounded)
+            },
+            valueRange = 0f..MaxInterfaceLetterSpacing,
+            modifier = Modifier.fillMaxWidth().semantics {
+                contentDescription = title
+                stateDescription = valueLabel
+            },
+        )
     }
 }
 
@@ -378,28 +372,84 @@ private fun AppearanceBottomFloatingSpacing(savedSpacing: Int, setSpacing: (Int)
     val title = stringResource(R.string.appearance_bottom_floating_extra_spacing)
     val valueLabel = stringResource(R.string.appearance_bottom_floating_extra_spacing_value, displayedSpacing)
 
-    GlasmioCard(Modifier.fillMaxWidth()) {
-        Column(Modifier.fillMaxWidth().padding(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                SfIcon("arrow.up", null)
-                Text(title, Modifier.weight(1f).padding(horizontal = 13.dp))
-                Text(valueLabel, style = IosTypography.subheadline, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    SettingsSliderRow(
+        title = title,
+        symbol = "arrow.up",
+        description = stringResource(R.string.appearance_bottom_floating_extra_spacing_description),
+        valueLabel = valueLabel,
+    ) {
+        GlasmioSlider(
+            value = displayedSpacing.toFloat(),
+            onValueChange = { draftSpacing = it.roundToInt().coerceIn(0, MaxBottomFloatingContentExtraSpacing) },
+            onValueChangeFinished = { setSpacing(draftSpacing ?: spacing) },
+            valueRange = 0f..MaxBottomFloatingContentExtraSpacing.toFloat(),
+            modifier = Modifier.fillMaxWidth().semantics {
+                contentDescription = title
+                stateDescription = valueLabel
+            },
+        )
+    }
+}
+
+internal val LocalUpdateGlassDiffusion = staticCompositionLocalOf<(Float, Boolean) -> Unit> {
+    { _, _ -> }
+}
+
+@Composable
+fun LiquidGlassSettings() {
+    val navController = LocalNavController.current
+    val shaderEffectsSupported = isRuntimeShaderSupported()
+    val (liquidGlassEnabled, setLiquidGlassEnabled) = rememberPreference(LiquidGlassEnabledKey, true)
+    val (glassHdrEffects, setGlassHdrEffects) = rememberPreference(GlassHdrEffectsKey, false)
+    val (reduceTransparency, setReduceTransparency) = rememberPreference(ReduceTransparencyKey, false)
+    val appearance = LocalGlassAppearance.current
+    val updateGlassDiffusion = LocalUpdateGlassDiffusion.current
+
+    MeiloXPinnedListPage(
+        title = stringResource(R.string.appearance_liquid_glass),
+        onNavigateBack = navController::navigateUp,
+        verticalArrangement = Arrangement.spacedBy(20.dp),
+    ) {
+        item { LiquidGlassPreviewCard() }
+        item {
+            SettingsGroupedList {
+                LiquidGlassDiffusionSliderRow(
+                    value = appearance.resolvedGlassDiffusion,
+                    onValueChange = { updateGlassDiffusion(it, false) },
+                    onCommit = { updateGlassDiffusion(it, true) },
+                    enabled = appearance.usesRefraction,
+                )
             }
-            GlasmioSlider(
-                value = displayedSpacing.toFloat(),
-                onValueChange = { draftSpacing = it.roundToInt().coerceIn(0, MaxBottomFloatingContentExtraSpacing) },
-                onValueChangeFinished = { setSpacing(draftSpacing ?: spacing) },
-                valueRange = 0f..MaxBottomFloatingContentExtraSpacing.toFloat(),
-                modifier = Modifier.padding(horizontal = 10.dp).semantics {
-                    contentDescription = title
-                    stateDescription = valueLabel
-                },
-            )
-            Text(
-                stringResource(R.string.appearance_bottom_floating_extra_spacing_description),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        }
+        item {
+            SettingsGroupedList {
+                AppearanceToggle(
+                    R.string.appearance_liquid_glass,
+                    if (shaderEffectsSupported) R.string.appearance_liquid_glass_description
+                    else R.string.legacy_appearance_shader_requirement,
+                    "square.on.square",
+                    liquidGlassEnabled && shaderEffectsSupported,
+                    setLiquidGlassEnabled,
+                    enabled = shaderEffectsSupported && !reduceTransparency,
+                )
+                AppearanceToggle(
+                    R.string.appearance_glass_hdr_effects,
+                    if (shaderEffectsSupported) null else R.string.legacy_appearance_shader_requirement,
+                    "sun.max.fill",
+                    glassHdrEffects && shaderEffectsSupported,
+                    setGlassHdrEffects,
+                    enabled = shaderEffectsSupported && liquidGlassEnabled && !reduceTransparency,
+                )
+                AppearanceToggle(
+                    R.string.appearance_reduce_transparency,
+                    if (shaderEffectsSupported) R.string.appearance_reduce_transparency_description
+                    else R.string.legacy_appearance_reduce_transparency_description,
+                    "circle.lefthalf.filled",
+                    !shaderEffectsSupported || reduceTransparency,
+                    setReduceTransparency,
+                    enabled = shaderEffectsSupported,
+                )
+            }
         }
     }
 }
@@ -412,55 +462,14 @@ private fun AppearanceToggle(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     enabled: Boolean = true,
-) {
-    GlasmioCard(
-        Modifier.fillMaxWidth().semantics { if (!enabled) disabled() },
-        onClick = if (enabled) ({ onCheckedChange(!checked) }) else null,
-    ) {
-        Row(
-            Modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.38f).padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            SfIcon(systemName, null)
-            Column(Modifier.weight(1f).padding(horizontal = 13.dp)) {
-                Text(stringResource(titleRes))
-                descriptionRes?.let {
-                    Text(stringResource(it), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-            GlasmioSwitch(checked, onCheckedChange, enabled = enabled)
-        }
-    }
-}
-
-@Composable
-private fun <T> AppearanceChoice(
-    titleRes: Int,
-    systemName: String,
-    selected: T,
-    values: List<T>,
-    valueLabel: @Composable (T) -> String,
-    onSelected: (T) -> Unit,
-    enabled: Boolean = true,
-) {
-    GlasmioCard(Modifier.fillMaxWidth()) {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 52.dp)
-                .alpha(if (enabled) 1f else 0.38f).padding(horizontal = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            SfIcon(systemName, null)
-            Text(stringResource(titleRes), modifier = Modifier.weight(1f).padding(horizontal = 13.dp, vertical = 14.dp))
-            GlasmioPopUpButton(
-                selected = selected,
-                items = values,
-                onSelected = onSelected,
-                label = valueLabel,
-                enabled = enabled,
-            )
-        }
-    }
-}
+) = SettingsToggleRow(
+    title = stringResource(titleRes),
+    symbol = systemName,
+    checked = checked,
+    onCheckedChange = onCheckedChange,
+    description = descriptionRes?.let { stringResource(it) },
+    enabled = enabled,
+)
 
 @Composable
 private fun AppearanceFloatChoice(
@@ -469,6 +478,7 @@ private fun AppearanceFloatChoice(
     selected: Float,
     values: List<Float>,
     onSelected: (Float) -> Unit,
+    enabled: Boolean = true,
 ) {
-    AppearanceChoice(titleRes, systemName, selected, values, { "${(it * 100).toInt()}%" }, onSelected)
+    SettingsChoice(titleRes, systemName, selected, values, { "${(it * 100).toInt()}%" }, onSelected, enabled)
 }

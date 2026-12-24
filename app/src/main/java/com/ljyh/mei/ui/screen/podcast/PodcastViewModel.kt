@@ -1,14 +1,26 @@
 package com.ljyh.mei.ui.screen.podcast
 
+import com.ljyh.mei.data.model.toSourceTrack
+import com.ljyh.mei.data.model.toMediaItem
+import com.ljyh.mei.data.model.toMediaMetadata
+import com.ljyh.mei.playback.queue.Queue
+import com.ljyh.mei.playback.queue.SourceContentQueue
+import com.ljyh.mei.source.api.SourcePage
+import com.ljyh.mei.source.api.Track
+import com.ljyh.mei.source.core.SourceRouter
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.ljyh.mei.data.model.melox.Podcast
-import com.ljyh.mei.data.model.melox.PodcastDetail
-import com.ljyh.mei.data.model.melox.PodcastHome
-import com.ljyh.mei.data.model.melox.PodcastPage
-import com.ljyh.mei.data.model.melox.PodcastProgramPage
-import com.ljyh.mei.data.repository.MeloXRepository
+import com.ljyh.mei.source.shared.OnlinePodcast as Podcast
+import com.ljyh.mei.source.shared.OnlinePodcastDetail as PodcastDetail
+import com.ljyh.mei.source.shared.OnlinePodcastHome as PodcastHome
+import com.ljyh.mei.source.shared.OnlinePodcastPage as PodcastPage
+import com.ljyh.mei.source.shared.OnlinePodcastProgramPage as PodcastProgramPage
+import com.ljyh.mei.source.shared.OnlinePodcastProgram
+import com.ljyh.mei.source.shared.SharedOnlineRepository
+import com.ljyh.mei.source.shared.VOICE_COLLECTION_KIND
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -20,9 +32,10 @@ enum class PodcastTab {
 }
 
 data class PodcastUiState(
+    val isSignedIn: Boolean = false,
     val isLoading: Boolean = true,
     val home: PodcastHome? = null,
-    val selectedCategoryId: Long? = null,
+    val selectedCategoryId: String? = null,
     val categoryPodcasts: List<Podcast> = emptyList(),
     val error: String? = null,
     val selectedTab: PodcastTab = PodcastTab.Discover,
@@ -35,7 +48,19 @@ data class PodcastUiState(
     val subscriptionOffset: Int = 0,
     val subscriptionsError: String? = null,
     val subscriptionsLoadMoreError: String? = null,
-)
+    val supportsCreatedPodcasts: Boolean = false,
+    val createdPodcasts: List<Podcast> = emptyList(),
+    val createdPodcastsLoaded: Boolean = false,
+    val isCreatedPodcastsLoading: Boolean = false,
+    val isLoadingMoreCreatedPodcasts: Boolean = false,
+    val createdPodcastsCursor: String? = null,
+    val createdPodcastsError: String? = null,
+    val createdPodcastsLoadMoreError: String? = null,
+) {
+    val hasMoreCreatedPodcasts: Boolean get() = createdPodcastsCursor != null
+    internal val personalPodcasts: List<Podcast>
+        get() = (createdPodcasts + subscribedPodcasts).distinctBy { it.providerId to it.id }
+}
 
 data class PodcastDetailUiState(
     val isLoading: Boolean = true,
@@ -44,17 +69,51 @@ data class PodcastDetailUiState(
     val isLoadingMore: Boolean = false,
     val loadMoreError: String? = null,
     val isUpdatingSubscription: Boolean = false,
+    val canSubscribe: Boolean = false,
 )
 
 @HiltViewModel
-class PodcastViewModel @Inject constructor(
-    private val repository: MeloXRepository,
+class PodcastViewModel internal constructor(
+    private val repository: com.ljyh.mei.source.shared.SharedOnlineSession,
+    initialTab: PodcastTab = PodcastTab.Discover,
 ) : ViewModel() {
-    private val _state = MutableStateFlow(PodcastUiState())
+    @Inject constructor(onlineRepository: SharedOnlineRepository, savedStateHandle: androidx.lifecycle.SavedStateHandle) :
+        this(onlineRepository.screen("podcast-home", savedStateHandle["providerId"]))
+    val providerId: String? get() = repository.providerId
+    private val _state = MutableStateFlow(PodcastUiState(selectedTab = initialTab))
     val state = _state.asStateFlow()
+    private var createdPodcastsJob: Job? = null
 
     init {
-        refresh()
+        viewModelScope.launch { repository.sessionChanges.collect { owner ->
+            if (owner.isBlank()) {
+                createdPodcastsJob?.cancel()
+                _state.value = PodcastUiState(isLoading = false)
+            } else {
+                val features = repository.features()
+                _state.value = _state.value.copy(
+                    supportsCreatedPodcasts = features.supports("podcasts", "createdPodcasts"),
+                )
+                refresh()
+                viewModelScope.launch {
+                    val signedIn = try {
+                        if (features.supports("login", "sessionState")) {
+                            repository.sessionState().authenticated
+                        } else {
+                            repository.accountProfileRecord()
+                            true
+                        }
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        false
+                    }
+                    features.ensureCurrent()
+                    _state.value = _state.value.copy(isSignedIn = signedIn)
+                    if (_state.value.selectedTab == PodcastTab.Subscriptions) ensureCreatedPodcastsLoaded()
+                }
+            }
+        } }
     }
 
     fun selectTab(tab: PodcastTab) {
@@ -66,6 +125,7 @@ class PodcastViewModel @Inject constructor(
     fun refresh() {
         if (_state.value.selectedTab == PodcastTab.Subscriptions) {
             loadSubscriptions(reset = true)
+            loadCreatedPodcasts(reset = true)
         } else {
             refreshDiscover()
         }
@@ -88,7 +148,7 @@ class PodcastViewModel @Inject constructor(
         }
     }
 
-    fun selectCategory(id: Long?) {
+    fun selectCategory(id: String?) {
         if (id == null) {
             _state.value = _state.value.copy(
                 isLoading = false,
@@ -118,6 +178,46 @@ class PodcastViewModel @Inject constructor(
         val state = _state.value
         if (!state.subscriptionsLoaded && !state.isSubscriptionsLoading) {
             loadSubscriptions(reset = true)
+        }
+        ensureCreatedPodcastsLoaded()
+    }
+
+    private fun ensureCreatedPodcastsLoaded() {
+        if (!_state.value.createdPodcastsLoaded && _state.value.createdPodcastsError == null) {
+            loadCreatedPodcasts(reset = true)
+        }
+    }
+
+    fun retryCreatedPodcasts() = loadCreatedPodcasts(reset = true)
+
+    fun loadMoreCreatedPodcasts() = loadCreatedPodcasts(reset = false)
+
+    private fun loadCreatedPodcasts(reset: Boolean) {
+        val current = _state.value
+        if (!current.isSignedIn || !current.supportsCreatedPodcasts || createdPodcastsJob?.isActive == true) return
+        val cursor = if (reset) null else current.createdPodcastsCursor ?: return
+        createdPodcastsJob = viewModelScope.launch {
+            _state.value = _state.value.copy(
+                isCreatedPodcastsLoading = reset,
+                isLoadingMoreCreatedPodcasts = !reset,
+                createdPodcastsError = null,
+                createdPodcastsLoadMoreError = null,
+            )
+            try {
+                val page = repository.createdPodcasts(cursor)
+                repository.features().ensureCurrent()
+                _state.value = _state.value.withCreatedPodcastPage(page, reset)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                val message = error.message?.takeIf(String::isNotBlank) ?: error.toString()
+                _state.value = _state.value.copy(
+                    isCreatedPodcastsLoading = false,
+                    isLoadingMoreCreatedPodcasts = false,
+                    createdPodcastsError = message.takeIf { reset },
+                    createdPodcastsLoadMoreError = message.takeUnless { reset },
+                )
+            }
         }
     }
 
@@ -151,16 +251,17 @@ class PodcastViewModel @Inject constructor(
                     _state.value = _state.value.withSubscriptionPage(page, reset)
                 }
                 .onFailure { error ->
+                    val message = error.message?.takeIf(String::isNotBlank) ?: error.toString()
                     _state.value = if (reset) {
                         _state.value.copy(
                             subscriptionsLoaded = _state.value.subscribedPodcasts.isNotEmpty(),
                             isSubscriptionsLoading = false,
-                            subscriptionsError = error.message,
+                            subscriptionsError = message,
                         )
                     } else {
                         _state.value.copy(
                             isLoadingMoreSubscriptions = false,
-                            subscriptionsLoadMoreError = error.message,
+                            subscriptionsLoadMoreError = message,
                         )
                     }
                 }
@@ -170,17 +271,68 @@ class PodcastViewModel @Inject constructor(
 
 @HiltViewModel
 class PodcastDetailViewModel @Inject constructor(
-    private val repository: MeloXRepository,
+    onlineRepository: SharedOnlineRepository,
+    savedStateHandle: androidx.lifecycle.SavedStateHandle,
+    private val mediaUriProvider: com.ljyh.mei.playback.MediaUriProvider,
+    private val router: SourceRouter,
 ) : ViewModel() {
+    private val repository = onlineRepository.screen("podcast-detail", savedStateHandle["providerId"])
+    private val isVoiceCollection = savedStateHandle.get<String>("kind") == VOICE_COLLECTION_KIND
+    val providerId: String? get() = repository.providerId
     private val _state = MutableStateFlow(PodcastDetailUiState())
     val state = _state.asStateFlow()
-    private var loadedId: Long? = null
+    private var loadedId: String? = null
     private val allProgramsMutex = kotlinx.coroutines.sync.Mutex()
-    private var allProgramsCache: List<com.ljyh.mei.data.model.melox.PodcastProgram>? = null
+    private var allProgramsCache: List<com.ljyh.mei.source.shared.OnlinePodcastProgram>? = null
     private var generation = 0
 
+    init { viewModelScope.launch { repository.sessionChanges.collect { owner ->
+        if (owner.isBlank()) {
+            generation++
+            allProgramsCache = null
+            _state.value = PodcastDetailUiState(isLoading = false)
+        }
+    } } }
+
+    suspend fun resolveDownload(metadata: com.ljyh.mei.data.model.MediaMetadata, quality: com.ljyh.mei.constants.MusicQuality): com.ljyh.mei.source.api.PlaybackResolution {
+        val owner = repository.features()
+        owner.ensureCurrent()
+        if (metadata.trackRef.providerId != owner.providerId) throw com.ljyh.mei.source.api.SourceException(com.ljyh.mei.source.api.SourceErrorCode.INVALID_RESPONSE)
+        return mediaUriProvider.resolveDownloadSource(metadata.toSourceTrack(), quality.text).also { owner.ensureCurrent() }
+    }
+
+    internal fun playbackQueue(id: String, queueId: String, displayed: List<OnlinePodcastProgram>, selectedId: String?,
+        filtered: Boolean): Queue? {
+        val detail = state.value.detail ?: return null
+        if (loadedId != id) return null
+        val programs = if (filtered) displayed else allProgramsCache ?: detail.programs
+        val playable = programs.filter { it.mainTrackRef != null }
+        val index = if (selectedId == null) 0 else playable.indexOfFirst { it.id == selectedId }
+        if (index !in playable.indices) return null
+        val voice = isVoiceCollection
+        val source = repository
+        val more = !filtered && allProgramsCache == null && detail.hasMore
+        val total = detail.totalCount.takeIf { it > playable.size && playable.size == detail.nextOffset }
+        val seen = programs.mapTo(mutableSetOf()) { it.id }
+        return SourceContentQueue.forPages(router, queueId, detail.podcast.name, playable.map { it.toTrack() },
+            index, more, detail.nextOffset.toString(), total,
+            mediaItemFactory = { it.toMediaMetadata().copy(isPodcast = true).toMediaItem() }) { request ->
+            var offset = request.cursor?.toInt() ?: request.offset
+            val tracks = mutableListOf<Track>()
+            var hasMore: Boolean
+            do {
+                val page = source.podcastPrograms(id, offset, request.limit, voice)
+                offset += page.fetchedCount
+                hasMore = page.hasMore && page.fetchedCount > 0
+                page.programs.filter { it.mainTrackRef != null && seen.add(it.id) }
+                    .mapTo(tracks) { it.toTrack() }
+            } while (hasMore && tracks.isEmpty() && (total == null || request.cursor != null))
+            SourcePage(tracks, hasMore, offset.toString())
+        }
+    }
+
     /** Reads every page for search and bulk actions without disturbing scroll pagination. */
-    suspend fun allPrograms(id: Long): List<com.ljyh.mei.data.model.melox.PodcastProgram> {
+    suspend fun allPrograms(id: String): List<com.ljyh.mei.source.shared.OnlinePodcastProgram> {
         allProgramsMutex.lock()
         try {
             check(loadedId == id)
@@ -188,7 +340,7 @@ class PodcastDetailViewModel @Inject constructor(
             val version = generation
             var detail = checkNotNull(_state.value.detail)
             while (detail.hasMore) {
-                val page = repository.podcastPrograms(id, offset = detail.nextOffset)
+                val page = repository.podcastPrograms(id, offset = detail.nextOffset, isVoiceCollection = isVoiceCollection)
                 detail = detail.withProgramPage(page)
             }
             if (loadedId != id || generation != version) throw kotlinx.coroutines.CancellationException("Podcast changed")
@@ -198,7 +350,7 @@ class PodcastDetailViewModel @Inject constructor(
     }
 
 
-    fun load(id: Long, force: Boolean = false) {
+    fun load(id: String, force: Boolean = false) {
         if (!force && loadedId == id && _state.value.detail != null) return
         generation++
         val requestGeneration = generation
@@ -213,10 +365,11 @@ class PodcastDetailViewModel @Inject constructor(
                 isLoadingMore = false,
                 loadMoreError = null,
             )
-            runCatching { repository.podcastDetail(id) }
+            runCatching { repository.podcastDetail(id, isVoiceCollection = isVoiceCollection) }
                 .onSuccess {
                     if (loadedId == id && generation == requestGeneration) {
-                        _state.value = PodcastDetailUiState(isLoading = false, detail = it)
+                        _state.value = PodcastDetailUiState(isLoading = false, detail = it,
+                            canSubscribe = repository.features().supports("podcasts", "setPodcastSubscribed"))
                     }
                 }
                 .onFailure { error ->
@@ -238,6 +391,7 @@ class PodcastDetailViewModel @Inject constructor(
                 repository.podcastPrograms(
                     id = detail.podcast.id,
                     offset = detail.nextOffset,
+                    isVoiceCollection = isVoiceCollection,
                 )
             }.onSuccess { page ->
                 if (loadedId != detail.podcast.id || generation != requestGeneration) return@onSuccess
@@ -249,9 +403,10 @@ class PodcastDetailViewModel @Inject constructor(
                 )
             }.onFailure { error ->
                 if (loadedId == detail.podcast.id && generation == requestGeneration) {
+                    val message = error.message?.takeIf(String::isNotBlank) ?: error.toString()
                     _state.value = _state.value.copy(
                         isLoadingMore = false,
-                        loadMoreError = error.message,
+                        loadMoreError = message,
                     )
                 }
             }
@@ -260,7 +415,7 @@ class PodcastDetailViewModel @Inject constructor(
 
     fun toggleSubscription() {
         val detail = _state.value.detail ?: return
-        if (_state.value.isUpdatingSubscription) return
+        if (!_state.value.canSubscribe || isVoiceCollection || detail.podcast.isPrivate || _state.value.isUpdatingSubscription) return
         viewModelScope.launch {
             val target = !detail.podcast.isSubscribed
             _state.value = _state.value.copy(
@@ -287,6 +442,19 @@ class PodcastDetailViewModel @Inject constructor(
     }
 }
 
+internal fun PodcastUiState.withCreatedPodcastPage(page: PodcastPage, reset: Boolean): PodcastUiState {
+    val existing = if (reset) emptyList() else createdPodcasts
+    return copy(
+        createdPodcasts = appendUniquePodcasts(existing, page.podcasts),
+        createdPodcastsLoaded = true,
+        isCreatedPodcastsLoading = false,
+        isLoadingMoreCreatedPodcasts = false,
+        createdPodcastsCursor = page.nextCursor.takeIf { page.hasMore },
+        createdPodcastsError = null,
+        createdPodcastsLoadMoreError = null,
+    )
+}
+
 /** Server offsets count raw rows, including entries removed by parsing or deduplication. */
 internal fun PodcastUiState.withSubscriptionPage(page: PodcastPage, reset: Boolean): PodcastUiState {
     val existing = if (reset) emptyList() else subscribedPodcasts
@@ -296,7 +464,7 @@ internal fun PodcastUiState.withSubscriptionPage(page: PodcastPage, reset: Boole
         subscriptionsLoaded = true,
         isSubscriptionsLoading = false,
         isLoadingMoreSubscriptions = false,
-        hasMoreSubscriptions = page.hasMore,
+        hasMoreSubscriptions = page.hasMore && page.fetchedCount > 0,
         subscriptionTotalCount = maxOf(page.totalCount, merged.size),
         subscriptionOffset = (if (reset) 0 else subscriptionOffset) + page.fetchedCount,
         subscriptionsError = null,
@@ -308,7 +476,7 @@ internal fun PodcastDetail.withProgramPage(page: PodcastProgramPage): PodcastDet
     val merged = appendUniquePrograms(programs, page.programs)
     return copy(
         programs = merged,
-        hasMore = page.hasMore,
+        hasMore = page.hasMore && page.fetchedCount > 0,
         totalCount = maxOf(totalCount, page.totalCount, merged.size),
         nextOffset = nextOffset + page.fetchedCount,
     )
@@ -320,9 +488,9 @@ internal fun appendUniquePodcasts(existing: List<Podcast>, incoming: List<Podcas
 }
 
 internal fun appendUniquePrograms(
-    existing: List<com.ljyh.mei.data.model.melox.PodcastProgram>,
-    incoming: List<com.ljyh.mei.data.model.melox.PodcastProgram>,
-): List<com.ljyh.mei.data.model.melox.PodcastProgram> {
-    val ids = existing.mapTo(mutableSetOf(), com.ljyh.mei.data.model.melox.PodcastProgram::id)
+    existing: List<com.ljyh.mei.source.shared.OnlinePodcastProgram>,
+    incoming: List<com.ljyh.mei.source.shared.OnlinePodcastProgram>,
+): List<com.ljyh.mei.source.shared.OnlinePodcastProgram> {
+    val ids = existing.mapTo(mutableSetOf(), com.ljyh.mei.source.shared.OnlinePodcastProgram::id)
     return existing + incoming.filter { ids.add(it.id) }
 }

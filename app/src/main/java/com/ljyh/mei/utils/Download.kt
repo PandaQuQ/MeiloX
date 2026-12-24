@@ -1,6 +1,7 @@
 package com.ljyh.mei.utils
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.MediaStore
 import androidx.room.withTransaction
@@ -9,13 +10,19 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import com.google.gson.Gson
 import com.ljyh.mei.AppContext
+import com.ljyh.mei.source.api.TrackRef
+import com.ljyh.mei.source.api.TrackRefCodec
+import com.ljyh.mei.source.api.ProviderIds
 import com.ljyh.mei.data.model.room.DownloadStatus
 import com.ljyh.mei.data.model.room.DownloadTask
+import com.ljyh.mei.data.model.room.Song
+import com.ljyh.mei.data.model.room.SourceType
 import com.ljyh.mei.di.AppDatabase
 import com.ljyh.mei.playback.DownloadWorker
 import com.ljyh.mei.playback.SongDownloadInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
@@ -26,9 +33,55 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.UUID
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 
 /** Serializes MediaStore publication with scanner database reconciliation. */
 internal val localAudioPublicationMutex = Mutex()
+
+private fun downloadedArtworkFile(context: Context, audioPath: String): File {
+    val key = MessageDigest.getInstance("SHA-256").digest(audioPath.toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it) }
+    return File(context.filesDir, "download-artwork/$key.img")
+}
+
+internal fun saveDownloadedArtwork(context: Context, audioPath: String, bytes: ByteArray): String? {
+    if (bytes.isEmpty() || bytes.size > ImageUtils.MAX_COVER_BYTES) return null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    val target = downloadedArtworkFile(context, audioPath)
+    return runCatching {
+        val parent = checkNotNull(target.parentFile)
+        check(parent.isDirectory || parent.mkdirs())
+        val temporary = File.createTempFile(".cover-", ".tmp", parent)
+        try {
+            temporary.writeBytes(bytes)
+            Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            Uri.fromFile(target).toString()
+        } finally {
+            temporary.delete()
+        }
+    }.getOrElse { error ->
+        Timber.w(error, "Unable to retain downloaded artwork")
+        null
+    }
+}
+
+internal fun deleteDownloadedArtwork(context: Context, audioPath: String?) {
+    audioPath?.let { downloadedArtworkFile(context, it).delete() }
+}
+
+/** Older databases defaulted existing rows to STREAM, including files of unknown ownership. */
+internal fun canPublishDownload(song: Song?, origin: TrackRef?): Boolean =
+    origin?.providerId != ProviderIds.LOCAL && song?.providerId != ProviderIds.LOCAL &&
+        song?.sourceType != SourceType.LOCAL && (song?.path.isNullOrBlank() || song?.sourceType == SourceType.DOWNLOAD)
+
+internal fun Song.withoutDownload(context: Context, fallbackArtwork: String): Song {
+    val localCover = path?.let { Uri.fromFile(downloadedArtworkFile(context, it)).toString() }
+    return copy(path = null, cover = if (cover == localCover) fallbackArtwork else cover)
+}
 
 object DownloadManager {
     private const val SONG_WORK_NAME_PREFIX = "download_song_"
@@ -45,11 +98,9 @@ object DownloadManager {
         playlistName: String,
         playlistId: String = "",
         downloadPath: String = getDefaultDownloadPath()
-    ) {
-        withContext(Dispatchers.IO) { operations.withLock {
-            enqueueLocked(context, songs, playlistName, playlistId, downloadPath)
-        } }
-    }
+    ): Int = withContext(Dispatchers.IO) { operations.withLock {
+        enqueueLocked(context, songs, playlistName, playlistId, downloadPath)
+    } }
 
     private suspend fun enqueueLocked(
         context: Context,
@@ -57,40 +108,48 @@ object DownloadManager {
         playlistName: String,
         playlistId: String,
         downloadPath: String,
-    ) {
+    ): Int {
         DownloadWorker.createNotificationChannel(context)
 
         val db = AppDatabase.getDatabase(context)
 
         val uniqueSongs = songs.distinctBy(SongDownloadInfo::songId)
         val requests = uniqueSongs.associate { info -> info.songId to UUID.randomUUID() }
-        val tasks = uniqueSongs.map { info ->
-            DownloadTask(
-                songId = info.songId,
-                url = info.url ?: "",
-                fileName = "",
-                fileType = info.fileType.ifBlank {
-                    val pathWithoutQuery = (info.url ?: "").substringBefore("?")
-                    val lastSegment = pathWithoutQuery.substringAfterLast("/")
-                    lastSegment.substringAfterLast(".", "")
-                },
-                status = DownloadStatus.PENDING,
-                progress = 0,
-                songTitle = info.songTitle,
-                songArtist = info.songArtist.joinToString("/"),
-                songAlbum = info.songAlbum,
-                songCover = info.songCover,
-                quality = info.quality,
-                requestId = requests.getValue(info.songId).toString(),
-                createdAt = System.currentTimeMillis(),
-                updatedAt = System.currentTimeMillis()
-            )
+        val admitted = db.withTransaction {
+            val eligible = uniqueSongs.filter { info ->
+                val origin = info.originTrackRef ?: TrackRefCodec.decode(info.songId, isPodcast = true)
+                canPublishDownload(db.songDao().getById(info.songId), origin)
+            }
+            val tasks = eligible.map { info ->
+                val published = db.downloadDao().getBySongId(info.songId)
+                DownloadTask(
+                    songId = info.songId,
+                    url = info.url.orEmpty(),
+                    fileName = published?.fileName.orEmpty(),
+                    fileType = published?.fileType.orEmpty(),
+                    status = DownloadStatus.PENDING,
+                    progress = 0,
+                    songTitle = info.songTitle,
+                    songArtist = info.songArtist.joinToString("/"),
+                    songAlbum = info.songAlbum,
+                    albumArtist = info.albumArtist,
+                    songCover = info.songCover,
+                    quality = info.quality,
+                    originTrackRef = (info.originTrackRef ?: TrackRefCodec.decode(info.songId, isPodcast = true))?.let(TrackRefCodec::encode),
+                    // Only a successfully published replacement can change the provenance of the file on disk.
+                    resolvedTrackRef = published?.resolvedTrackRef,
+                    actualAudioProviderId = published?.actualAudioProviderId ?: ProviderIds.NETEASE,
+                    actualProviderInstanceId = published?.actualProviderInstanceId ?: ProviderIds.NETEASE,
+                    actualQuality = published?.actualQuality,
+                    requestId = requests.getValue(info.songId).toString(),
+                )
+            }
+            db.downloadDao().insertAll(tasks)
+            eligible
         }
 
-        db.downloadDao().insertAll(tasks)
-
         val wm = WorkManager.getInstance(context)
-        uniqueSongs.forEach { song ->
+        admitted.forEach { song ->
             val uniqueWorkName = SONG_WORK_NAME_PREFIX + song.songId
             val workRequest = OneTimeWorkRequestBuilder<DownloadWorker>()
                 .setId(requests.getValue(song.songId))
@@ -106,14 +165,14 @@ object DownloadManager {
                 .build()
             wm.enqueueUniqueWork(uniqueWorkName, ExistingWorkPolicy.REPLACE, workRequest)
         }
-        Timber.tag("DownloadManager").d("Song work enqueued: playlist=$playlistId, songs=${songs.size}")
+        Timber.tag("DownloadManager").d("Song work enqueued: playlist=$playlistId, songs=${admitted.size}")
+        return admitted.size
     }
 
     fun pauseSong(context: Context, songId: String) {
         managementScope.launch { operations.withLock {
-            val task = AppDatabase.getDatabase(context).downloadDao().getBySongId(songId) ?: return@withLock
-            AppDatabase.getDatabase(context).downloadDao().updateStatus(songId, DownloadStatus.PAUSED)
-            cancelRequest(context, task)
+            val db = AppDatabase.getDatabase(context)
+            pauseRequest(context, db, songId)
         } }
     }
 
@@ -122,7 +181,7 @@ object DownloadManager {
         songId: String,
         playlistName: String,
         downloadPath: String = getDefaultDownloadPath()
-    ) = withContext(Dispatchers.IO) { operations.withLock {
+    ): Unit = withContext(Dispatchers.IO) { operations.withLock {
         val db = AppDatabase.getDatabase(context)
         val task = db.downloadDao().getBySongId(songId) ?: return@withLock
         enqueueLocked(
@@ -134,9 +193,11 @@ object DownloadManager {
                     songTitle = task.songTitle,
                     songArtist = task.songArtist.split("/").map { it.trim() }.filter { it.isNotBlank() },
                     songAlbum = task.songAlbum,
+                    albumArtist = task.albumArtist,
                     songCover = task.songCover,
                     duration = 0,
                     quality = task.quality,
+                    originTrackRef = task.originTrackRef?.let(TrackRefCodec::decode),
                 )
             ),
             playlistName = playlistName,
@@ -147,41 +208,44 @@ object DownloadManager {
 
     fun deleteTask(context: Context, songId: String, onComplete: ((Boolean) -> Unit)? = null) {
         managementScope.launch {
-            val removed = try {
-                operations.withLock {
-                    val db = AppDatabase.getDatabase(context)
-                    val snapshot = db.withTransaction {
-                        val task = db.downloadDao().getBySongId(songId) ?: return@withTransaction null
-                        // Retire the worker before touching its published file. Its commit path
-                        // checks both request ownership and the active status in a transaction.
-                        if (task.status == DownloadStatus.PENDING || task.status == DownloadStatus.DOWNLOADING) {
-                            db.downloadDao().updateStatus(songId, DownloadStatus.PAUSED)
-                        }
-                        task to db.songDao().getSong(songId).first()?.path
-                    } ?: return@withLock true
-                    val (task, path) = snapshot
-                    cancelRequest(context, task)
-                    db.withTransaction {
-                        val current = db.downloadDao().getBySongId(songId) ?: return@withTransaction true
-                        val currentPath = db.songDao().getSong(songId).first()?.path
-                        if (current.requestId != task.requestId || currentPath != path) return@withTransaction false
-                        if (!removeDownloadedPath(context, path)) return@withTransaction false
-                        db.downloadDao().delete(songId)
-                        db.songDao().updatePath(songId, null)
-                        true
-                    }
-                }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                Timber.w(error, "Unable to remove downloaded file for %s", songId)
-                false
-            }
+            val removed = operations.withLock { deleteTaskLocked(context, AppDatabase.getDatabase(context), songId) }
             withContext(Dispatchers.Main.immediate) { onComplete?.invoke(removed) }
         }
     }
 
-    private fun removeDownloadedPath(context: Context, path: String?): Boolean {
+    private suspend fun deleteTaskLocked(context: Context, db: AppDatabase, songId: String): Boolean {
+        try {
+            val snapshot = db.withTransaction {
+                val task = db.downloadDao().getBySongId(songId) ?: return@withTransaction null
+                db.downloadDao().pauseActive(songId, task.requestId)
+                task to db.songDao().getById(songId)?.takeIf { it.sourceType == SourceType.DOWNLOAD }?.path
+            } ?: return true
+            val (task, path) = snapshot
+            cancelRequest(context, task)
+            return localAudioPublicationMutex.withLock {
+                var removeArtwork = false
+                val removed = db.withTransaction {
+                    val current = db.downloadDao().getBySongId(songId) ?: return@withTransaction true
+                    val song = db.songDao().getById(songId)?.takeIf { it.sourceType == SourceType.DOWNLOAD }
+                    if (current.requestId != task.requestId || song?.path != path) return@withTransaction false
+                    removeArtwork = path != null && !db.songDao().hasOtherSongAtPath(songId, path)
+                    if (removeArtwork && !removeDownloadedPath(context, path)) return@withTransaction false
+                    song?.let { db.songDao().updateSong(it.withoutDownload(context, task.songCover)) }
+                    db.downloadDao().delete(songId)
+                    true
+                }
+                if (removed && removeArtwork) deleteDownloadedArtwork(context, path)
+                removed
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Timber.w(error, "Unable to remove downloaded file for %s", songId)
+            return false
+        }
+    }
+
+    internal fun removeDownloadedPath(context: Context, path: String?): Boolean {
         if (path.isNullOrBlank()) return true
         val uri = Uri.parse(path)
         if (uri.scheme == "content") {
@@ -192,41 +256,40 @@ object DownloadManager {
                 uri, arrayOf(MediaStore.MediaColumns._ID), null, null, null,
             )?.use { !it.moveToFirst() } == true
         }
-        val file = File(if (uri.scheme == "file") uri.path ?: return false else path)
-        return !file.exists() || file.delete()
+        val file = when (uri.scheme) {
+            null -> File(path)
+            "file" -> File(uri.path ?: return false)
+            else -> return false
+        }
+        Files.deleteIfExists(file.toPath())
+        return true
     }
 
-    fun deleteAll(context: Context) {
-        managementScope.launch { operations.withLock {
-            val db = AppDatabase.getDatabase(context)
-            val tasks = db.downloadDao().getAll().first()
-            db.downloadDao().deleteAll()
-            tasks.forEach { task ->
-                cancelRequest(context, task)
-                val song = db.songDao().getSong(task.songId).first()
-                song?.path?.let { path ->
-                    runCatching {
-                        if (path.startsWith("content://")) {
-                            context.contentResolver.delete(android.net.Uri.parse(path), null, null)
-                        } else {
-                            File(path).takeIf(File::exists)?.delete()
-                        }
-                    }.onFailure { Timber.w(it, "Unable to remove downloaded file for %s", task.songId) }
-                }
-                db.songDao().updatePath(task.songId, null)
+    internal fun deleteAll(context: Context, db: AppDatabase = AppDatabase.getDatabase(context)) = managementScope.async {
+        operations.withLock {
+            var allRemoved = true
+            db.downloadDao().getAll().first().forEach { task ->
+                if (!deleteTaskLocked(context, db, task.songId)) allRemoved = false
             }
-        } }
+            allRemoved
+        }
     }
 
     fun cancelAll(context: Context) {
         managementScope.launch { operations.withLock {
-            val dao = AppDatabase.getDatabase(context).downloadDao()
-            dao.getAll().first().filter { it.status == DownloadStatus.PENDING || it.status == DownloadStatus.DOWNLOADING }
-                .forEach { task ->
-                    dao.updateStatus(task.songId, DownloadStatus.PAUSED)
-                    cancelRequest(context, task)
-                }
+            val db = AppDatabase.getDatabase(context)
+            db.downloadDao().getAll().first()
+                .filter { it.status == DownloadStatus.PENDING || it.status == DownloadStatus.DOWNLOADING }
+                .forEach { task -> pauseRequest(context, db, task.songId) }
         } }
+    }
+
+    private suspend fun pauseRequest(context: Context, db: AppDatabase, songId: String) {
+        val dao = db.downloadDao()
+        val paused = db.withTransaction {
+            dao.getBySongId(songId)?.takeIf { dao.pauseActive(songId, it.requestId) != 0 }
+        }
+        if (paused != null) cancelRequest(context, paused)
     }
 
     private fun cancelRequest(context: Context, task: DownloadTask) {

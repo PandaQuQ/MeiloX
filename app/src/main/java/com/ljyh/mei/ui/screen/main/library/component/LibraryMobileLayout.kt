@@ -1,5 +1,12 @@
 package com.ljyh.mei.ui.screen.main.library.component
 
+import com.ljyh.mei.ui.component.MeiloXProgressIndicator
+import com.ljyh.mei.ui.component.item.TrackMenuAnchorState
+import com.ljyh.mei.ui.component.item.rememberTrackMenuAnchorState
+import com.ljyh.mei.ui.component.item.trackPressViewport
+import io.github.neoruaa.glasmio.scaffold.glasmioHorizontalEdgeToEdge
+import io.github.neoruaa.glasmio.scaffold.glasmioHorizontalContentPadding
+import io.github.neoruaa.glasmio.scaffold.rememberGlasmioHeaderScrollEdgeState
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -28,58 +35,68 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.pulltorefresh.pullToRefresh
-import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
-import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.font.FontWeight
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.paging.LoadState
+import androidx.paging.compose.LazyPagingItems
+import androidx.paging.compose.itemKey
 import coil3.compose.AsyncImage
 import com.kyant.capsule.ContinuousRoundedRectangle
+import com.ljyh.mei.ui.component.utils.rememberDeviceInfo
+import com.ljyh.mei.utils.TimeUtils.formatDuration
+import com.ljyh.mei.ui.component.item.LandscapeMediaRow
+import com.ljyh.mei.ui.component.home.LikedPlaylistArtwork
+import com.ljyh.mei.constants.LibraryPlaylistArtworkSize
+import com.ljyh.mei.ui.component.home.PlaylistArtwork
 import com.ljyh.mei.R
 import com.ljyh.mei.constants.PodcastsEnabledKey
+import com.ljyh.mei.data.model.toMediaMetadata
 import com.ljyh.mei.data.model.MediaMetadata
 import com.ljyh.mei.data.model.room.Playlist
 import com.ljyh.mei.data.model.toMediaItem
 import com.ljyh.mei.playback.PlayerConnection
 import com.ljyh.mei.playback.queue.ListQueue
-import com.ljyh.mei.ui.component.GlobalProfileAvatarButton
+import com.ljyh.mei.playback.queue.PlaylistQueueSource
+import com.ljyh.mei.ui.component.AutomaticPagination
+import com.ljyh.mei.ui.component.globalProfileHeaderAction
+import io.github.neoruaa.glasmio.scaffold.GlasmioHeaderAction
 import com.ljyh.mei.ui.component.player.OverlayState
 import com.ljyh.mei.ui.component.player.PlayerViewModel
 import io.github.neoruaa.glasmio.ui.GlasmioSearchBar
 import io.github.neoruaa.glasmio.ui.GlasmioSegmentedControl
 import io.github.neoruaa.glasmio.ui.GlasmioGroupedList
 import io.github.neoruaa.glasmio.ui.GlasmioListRow
-import io.github.neoruaa.glasmio.scaffold.GlasmioPinnedPage
+import com.ljyh.mei.ui.component.item.GroupedSongRow
+import com.ljyh.mei.ui.navigation.MeiloXPinnedPage
+import com.ljyh.mei.ui.navigation.meiloxLargeTitleMotion
+import com.ljyh.mei.ui.navigation.rememberMeiloXTitleCollapseState
+import com.ljyh.mei.ui.navigation.registerMeiloXNavigationViewport
 import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.core.LocalGlassColors
 import io.github.neoruaa.glasmio.core.LocalGroupedListBackgroundAlpha
@@ -90,23 +107,30 @@ import com.ljyh.mei.ui.local.LocalNavController
 import com.ljyh.mei.ui.local.LocalPlayerAwareWindowInsets
 import com.ljyh.mei.ui.local.LocalPlayerConnection
 import com.ljyh.mei.ui.model.Album
+import com.ljyh.mei.source.shared.OnlinePodcast
 import com.ljyh.mei.ui.navigation.LibraryPage
+import com.ljyh.mei.ui.navigation.MeiNavigator
 import com.ljyh.mei.ui.screen.Screen
 import com.ljyh.mei.ui.screen.main.library.LibraryCollectionState
 import com.ljyh.mei.ui.screen.main.library.LibraryPlaylistFilter
 import com.ljyh.mei.ui.screen.cloud.CloudMusicViewModel
 import com.ljyh.mei.ui.screen.cloud.CloudMusicUiState
+import com.ljyh.mei.ui.screen.cloud.matchesCloudQuery
 import com.ljyh.mei.ui.screen.cloud.CloudMusicPaginationFooter
 import com.ljyh.mei.ui.screen.history.HistoryViewModel
 import com.ljyh.mei.ui.screen.history.HistoryUiState
-import com.ljyh.mei.ui.screen.playlist.PlaylistViewModel
+import com.ljyh.mei.ui.component.item.FramedMediaArtwork
+import com.ljyh.mei.ui.component.item.framedMediaItems
 import com.ljyh.mei.ui.screen.playlist.component.StandaloneTrackActionOverlay
 import com.ljyh.mei.ui.screen.podcast.PodcastViewModel
 import com.ljyh.mei.ui.screen.podcast.PodcastUiState
 import com.ljyh.mei.ui.screen.podcast.PodcastTab
+import com.ljyh.mei.ui.screen.podcast.CreatedPodcastFooter
+import com.ljyh.mei.ui.screen.podcast.hasCreatedPodcastFooter
+import com.ljyh.mei.ui.screen.podcast.navigateToPodcastDetail
+import com.ljyh.mei.ui.screen.podcast.personalPodcastSubtitle
 import com.ljyh.mei.utils.rememberPreference
-import io.github.neoruaa.glasmio.scaffold.pullToRefreshRebound
-import kotlinx.coroutines.flow.distinctUntilChanged
+import io.github.neoruaa.glasmio.scaffold.GlasmioPullToRefreshBox
 
 /**
  * Adds rows directly to the parent lazy list while retaining the visual treatment of
@@ -188,7 +212,11 @@ fun LibraryMobileLayout(
     onLoadMorePlaylists: () -> Unit,
     onRefreshAlbums: () -> Unit,
     onLoadMoreAlbums: () -> Unit,
-    likedSongs: List<MediaMetadata>,
+    likedSongs: LazyPagingItems<MediaMetadata>,
+    likedSongIds: List<Long>,
+    likedPlaylistId: Long?,
+    likedSongSearchLoading: Boolean,
+    onLikedSongQueryChange: (String) -> Unit,
     likedSongsLoading: Boolean,
     likedSongsError: String?,
     onRetryLikedSongs: () -> Unit,
@@ -197,8 +225,9 @@ fun LibraryMobileLayout(
     onAlbumClick: (String) -> Unit,
     isCategoryPage: Boolean = false,
     mergeAlbumPodcasts: Boolean = false,
+    sourceAction: (@Composable () -> GlasmioHeaderAction)? = null,
 ) {
-    val pages = LibraryPage.entries.filter { !mergeAlbumPodcasts || it != LibraryPage.Podcasts }
+    val pages = LibraryPage.entries.filter { it != LibraryPage.Artists && (!mergeAlbumPodcasts || it != LibraryPage.Podcasts) }
     val listState = rememberLazyListState()
     val tabPosition = remember {
         Animatable(pages.indexOf(selectedPage).coerceAtLeast(0).toFloat(), 0.001f)
@@ -214,10 +243,13 @@ fun LibraryMobileLayout(
         )
         return
     }
+    registerMeiloXNavigationViewport(listState)
     val navController = LocalNavController.current
     val playerConnection = LocalPlayerConnection.current
     val focusManager = LocalFocusManager.current
-    val playlistViewModel: PlaylistViewModel = hiltViewModel()
+    val isLandscape = rememberDeviceInfo().usesWideLayout
+    val landscapeSongs = isLandscape && selectedPage == LibraryPage.Songs
+    val catalogRows = selectedPage == LibraryPage.Songs || selectedPage == LibraryPage.Playlists
     val playerViewModel: PlayerViewModel = hiltViewModel()
     val insets = LocalPlayerAwareWindowInsets.current.asPaddingValues()
     val showsAlbums = selectedPage == LibraryPage.Albums
@@ -238,47 +270,40 @@ fun LibraryMobileLayout(
     LaunchedEffect(historyViewModel) {
         historyViewModel?.refresh()
     }
-    val collapseDistance = with(LocalDensity.current) { 56.dp.toPx() }
-    LaunchedEffect(listState, selectedPage, podcastViewModel) {
-        if (!showsPodcasts || podcastViewModel == null) return@LaunchedEffect
-        snapshotFlow {
-            val layout = listState.layoutInfo
-            (layout.visibleItemsInfo.lastOrNull()?.index ?: -1) to layout.totalItemsCount
-        }.distinctUntilChanged().collect { (lastVisibleIndex, totalItemsCount) ->
-            if (totalItemsCount > 0 && lastVisibleIndex >= totalItemsCount - 1) {
-                if (podcastViewModel.state.value.subscriptionsLoadMoreError == null) {
-                    podcastViewModel.loadMoreSubscriptions()
-                }
-            }
-        }
-    }
-    val collapseProgress by remember(listState) {
-        derivedStateOf {
-            if (listState.firstVisibleItemIndex > 0) 1f
-            else (listState.firstVisibleItemScrollOffset / collapseDistance).coerceIn(0f, 1f)
-        }
-    }
+    val showsLargeTitle = !isLandscape
+    val collapseState = rememberMeiloXTitleCollapseState(listState, showsLargeTitle)
+    val scrollEdgeState = rememberGlasmioHeaderScrollEdgeState(listState)
     val title = stringResource(if (isCategoryPage) selectedPage.titleRes else R.string.app_tab_library)
     val likedTitle = stringResource(R.string.app_tab_library_songs)
     val usesGroupedLazyRows = selectedPage == LibraryPage.Cloud ||
         selectedPage == LibraryPage.History
-    val pageSpacing = if (usesGroupedLazyRows) 12.dp else 0.dp
+    val pageSpacing = if (usesGroupedLazyRows || catalogRows) 12.dp else 0.dp
     var currentOverlay by remember { mutableStateOf<OverlayState>(OverlayState.None) }
+    val songMenuAnchor = rememberTrackMenuAnchorState()
     var searchQuery by rememberSaveable(stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue())
     }
     var searchActive by rememberSaveable { mutableStateOf(false) }
     val query = searchQuery.text.trim()
     val isSearching = query.isNotEmpty()
-    val visibleLikedSongs = remember(likedSongs, query) {
-        likedSongs.filterIfSearching(query) { song ->
-            song.title.containsQuery(query) ||
-                song.album.title.containsQuery(query) ||
-                song.tns.containsQuery(query) ||
-                song.artists.any { artist ->
-                    artist.name.containsQuery(query) || artist.alias.orEmpty().any { it.containsQuery(query) }
-                }
-        }
+    LaunchedEffect(selectedPage, query, likedPlaylistId) {
+        onLikedSongQueryChange(if (selectedPage == LibraryPage.Songs) query else "")
+    }
+    fun playLikedSongs(startTrackId: Long? = null) {
+        val playlistId = likedPlaylistId ?: return
+        val loaded = likedSongs.itemSnapshotList.items.associateBy { it.id }
+        val ids = if (isSearching) likedSongs.itemSnapshotList.items.map { it.id } else likedSongIds
+        if (ids.isEmpty()) return
+        playerConnection?.playQueue(
+            ListQueue(
+                id = "library-liked",
+                title = likedTitle,
+                items = ids.map { it.toString() to loaded[it]?.toMediaItem() },
+                startIndex = startTrackId?.let(ids::indexOf)?.coerceAtLeast(0) ?: 0,
+                playlistSource = if (isSearching) null else PlaylistQueueSource(playlistId),
+            ),
+            randomStart = startTrackId == null,
+        )
     }
     val visibleCreatedPlaylists = remember(createdPlaylists, query) {
         createdPlaylists.filterIfSearching(query) { it.matchesQuery(query) }
@@ -301,55 +326,57 @@ fun LibraryMobileLayout(
     val collectionLoading = if (selectedPage == LibraryPage.Playlists) {
         playlistState.isLoading
     } else {
-        (showsAlbums && albumState.isLoading) || (showsPodcasts && podcastState?.isSubscriptionsLoading == true)
+        (showsAlbums && albumState.isLoading) || (showsPodcasts && podcastState?.let {
+            it.isSubscriptionsLoading || it.isCreatedPodcastsLoading || it.isLoadingMoreCreatedPodcasts
+        } == true)
     }
     var isPullRefreshing by remember(selectedPage, mergeAlbumPodcasts) { mutableStateOf(false) }
-    LaunchedEffect(collectionLoading) {
+    LaunchedEffect(isPullRefreshing, collectionLoading) {
         if (!collectionLoading) isPullRefreshing = false
     }
 
-    GlasmioPinnedPage(
+    MeiloXPinnedPage(
         title = title,
+        scrollBarState = listState,
         bottomPadding = insets.calculateBottomPadding(),
-        collapseProgress = collapseProgress,
+        collapseProgressProvider = remember(collapseState) { { collapseState.value } },
+        topBarBlurProgressProvider = remember(scrollEdgeState) { { scrollEdgeState.value } },
         onNavigateBack = if (isNavigationTab) null else ({ navController.navigateUp() }),
-        actions = {
-            if (isNavigationTab) GlobalProfileAvatarButton()
-        },
+        actions = { listOfNotNull(sourceAction?.invoke(), if (isNavigationTab) globalProfileHeaderAction() else null) },
     ) { contentPadding ->
-        LibraryCollectionRefresh(
-            enabled = showsAlbums || showsPodcasts || selectedPage == LibraryPage.Playlists,
-            isRefreshing = isPullRefreshing && collectionLoading,
-            topPadding = contentPadding.calculateTopPadding(),
-            onRefresh = {
-                isPullRefreshing = true
-                if (selectedPage == LibraryPage.Playlists) onRefreshPlaylists()
-                if (showsAlbums) onRefreshAlbums()
-                if (showsPodcasts) {
-                    podcastViewModel?.selectTab(PodcastTab.Subscriptions)
-                    podcastViewModel?.refresh()
-                }
-            },
-        ) {
-            BoxWithConstraints(Modifier.fillMaxSize()) {
-                val albumColumns = (maxWidth / 180.dp).toInt().coerceAtLeast(2)
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val albumColumns = (maxWidth / 180.dp).toInt().coerceAtLeast(2)
+            LibraryCollectionRefresh(
+                enabled = showsAlbums || showsPodcasts || selectedPage == LibraryPage.Playlists,
+                isRefreshing = isPullRefreshing && collectionLoading,
+                topPadding = contentPadding.calculateTopPadding(),
+                onRefresh = {
+                    isPullRefreshing = true
+                    if (selectedPage == LibraryPage.Playlists) onRefreshPlaylists()
+                    if (showsAlbums) onRefreshAlbums()
+                    if (showsPodcasts) {
+                        podcastViewModel?.selectTab(PodcastTab.Subscriptions)
+                        podcastViewModel?.refresh()
+                    }
+                },
+            ) {
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(
-                        start = 16.dp,
-                        top = contentPadding.calculateTopPadding(),
-                        end = 16.dp,
+                    modifier = Modifier.fillMaxSize().trackPressViewport(),
+                    contentPadding = glasmioHorizontalContentPadding(PaddingValues(
+                        start = if (isLandscape) 32.dp else 16.dp,
+                        top = contentPadding.calculateTopPadding() + if (isLandscape) com.ljyh.mei.constants.LandscapeSearchTopAdjustment else 0.dp,
+                        end = if (isLandscape) 32.dp else 16.dp,
                         bottom = contentPadding.calculateBottomPadding(),
-                    ),
-                    verticalArrangement = if (usesGroupedLazyRows) Arrangement.spacedBy(0.dp) else Arrangement.spacedBy(12.dp),
+                    )),
+                    verticalArrangement = if (usesGroupedLazyRows || catalogRows) Arrangement.spacedBy(0.dp) else Arrangement.spacedBy(12.dp),
                 ) {
-                    item(key = "ios-large-title:$title") {
+                    if (showsLargeTitle) item(key = "ios-large-title:$title") {
                         Text(
                             title,
                             style = IosTypography.largeTitle,
                             color = LocalGlassColors.current.content,
-                            modifier = Modifier
+                            modifier = Modifier.meiloxLargeTitleMotion(collapseState)
                                 .offset(y = (-10).dp)
                                 .padding(vertical = 6.dp)
                                 .padding(bottom = pageSpacing),
@@ -385,63 +412,61 @@ fun LibraryMobileLayout(
 
                     when (selectedPage) {
                         LibraryPage.Songs -> {
-                            if (likedSongs.isEmpty() && likedSongsLoading) {
+                            val refresh = likedSongs.loadState.refresh
+                            val append = likedSongs.loadState.append
+                            val hasSongs = likedPlaylistId != null && likedSongs.itemCount > 0
+                            if (!hasSongs && (likedSongsLoading || refresh is LoadState.Loading || likedSongSearchLoading)) {
                                 item(key = "liked-loading") {
                                     Box(
                                         Modifier.fillMaxWidth().height(120.dp),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        CircularProgressIndicator()
+                                        MeiloXProgressIndicator()
                                     }
                                 }
-                            } else if (likedSongsError != null && likedSongs.isEmpty()) {
-                                item(key = "liked-error") { CollectionFooter(false, true, onRetryLikedSongs) }
-                            } else if (visibleLikedSongs.isNotEmpty()) {
+                            } else if (!hasSongs && (likedSongsError != null || refresh is LoadState.Error)) {
+                                item(key = "liked-error") {
+                                    CollectionFooter(loading = false) {
+                                        if (likedSongsError != null) onRetryLikedSongs() else likedSongs.retry()
+                                    }
+                                }
+                            } else if (hasSongs) {
                                 item(key = "liked-actions") {
-                                    GlasmioGroupedList {
+                                    GlasmioGroupedList(modifier = Modifier.padding(bottom = 12.dp)) {
                                         GlasmioListRow(
                                             title = stringResource(R.string.library_play_all),
                                             systemName = "play.fill",
                                             showTopSeparator = false,
-                                            onClick = {
-                                                playerConnection?.playQueue(
-                                                    ListQueue(
-                                                        id = "library-liked",
-                                                        title = likedTitle,
-                                                        items = visibleLikedSongs.map { it.id.toString() to it.toMediaItem() },
-                                                    ),
-                                                )
-                                            },
+                                            enabled = !isSearching || (!likedSongSearchLoading && likedSongsError == null),
+                                            onClick = { playLikedSongs() },
                                         )
                                         GlasmioListRow(
                                             title = stringResource(R.string.library_heart_mode),
                                             systemName = "heart.circle.fill",
                                             onClick = {
-                                                playerConnection?.fmStart(visibleLikedSongs.randomOrNull()?.id?.toString())
+                                                val seeds = if (isSearching) {
+                                                    likedSongs.itemSnapshotList.items.map { it.id }
+                                                } else likedSongIds
+                                                playerConnection?.fmStart(seeds.randomOrNull()?.toString())
                                             },
                                         )
                                     }
                                 }
                                 items(
-                                    visibleLikedSongs,
-                                    key = { "liked-${it.id}" },
+                                    count = likedSongs.itemCount,
+                                    key = likedSongs.itemKey { "liked-${it.id}" },
                                     contentType = { "liked-song" },
-                                ) { song ->
-                                    LibrarySongRow(
+                                ) { index ->
+                                    val song = likedSongs[index]
+                                    if (song != null) LibrarySongRow(
                                         song = song,
+                                        menuAnchorState = songMenuAnchor,
+                                        showDivider = index < likedSongs.itemCount - 1,
                                         onClick = {
-                                            val index = visibleLikedSongs.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
-                                            playerConnection?.playQueue(
-                                                ListQueue(
-                                                    id = "library-liked",
-                                                    title = likedTitle,
-                                                    items = visibleLikedSongs.map { it.id.toString() to it.toMediaItem() },
-                                                    startIndex = index,
-                                                ),
-                                            )
+                                            playLikedSongs(song.id)
                                         },
                                         onMoreClick = {
-                                            currentOverlay = OverlayState.TrackActionMenu(song, it)
+                                            currentOverlay = OverlayState.TrackActionMenu(song, it, songMenuAnchor.sourceFor(it))
                                         },
                                     )
                                 }
@@ -453,6 +478,16 @@ fun LibraryMobileLayout(
                                         ),
                                         SfSymbol.MusicNote,
                                     )
+                                }
+                            }
+                            if (hasSongs && (likedSongsError != null || append is LoadState.Error ||
+                                    append is LoadState.Loading || likedSongSearchLoading)) {
+                                item(key = "liked-continuation-error") {
+                                    CollectionFooter(
+                                        loading = append is LoadState.Loading || likedSongSearchLoading,
+                                    ) {
+                                        if (likedSongsError != null) onRetryLikedSongs() else likedSongs.retry()
+                                    }
                                 }
                             }
                         }
@@ -467,12 +502,12 @@ fun LibraryMobileLayout(
                                     ),
                                     selected = playlistFilter,
                                     onSelected = { playlistFilter = it },
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
                                 )
                             }
                             if (!isSearching) {
                                 item(key = "playlist-rank") {
-                                    GlasmioGroupedList {
+                                    GlasmioGroupedList(modifier = Modifier.padding(bottom = 12.dp)) {
                                         GlasmioListRow(
                                             title = stringResource(R.string.account_listening_rank),
                                             systemName = "chart.bar.xaxis",
@@ -500,17 +535,17 @@ fun LibraryMobileLayout(
                                 }
                             }
                             items(visiblePlaylists, key = { "playlist-${it.id}" }, contentType = { "playlist" }) { playlist ->
-                                LibraryPlaylistRow(playlist) { onPlaylistClick(playlist.id) }
+                                LibraryPlaylistRow(
+                                    image = playlist.cover,
+                                    title = playlist.title,
+                                    creator = playlist.authorName,
+                                    trackCount = playlist.count,
+                                    modifier = Modifier.padding(horizontal = if (isLandscape) 0.dp else 4.dp),
+                                    onClick = { onPlaylistClick(playlist.id) },
+                                    showDivider = playlist.id != visiblePlaylists.lastOrNull()?.id,
+                                )
                             }
-                            if (playlistState.isLoading || playlistState.isLoadingMore || playlistState.error != null || playlistState.hasMore) {
-                                item(key = "playlist-pagination") {
-                                    CollectionFooter(
-                                        loading = playlistState.isLoading || playlistState.isLoadingMore,
-                                        failed = playlistState.error != null,
-                                        onClick = if (playlistState.items.isEmpty() || playlistState.retryFromStart) onRefreshPlaylists else onLoadMorePlaylists,
-                                    )
-                                }
-                            }
+                            collectionPagingFooter("playlist-pagination", playlistState, onRefreshPlaylists, onLoadMorePlaylists)
                         }
 
                         LibraryPage.Albums, LibraryPage.Podcasts -> {
@@ -533,6 +568,8 @@ fun LibraryMobileLayout(
                                         row.forEach { album ->
                                             LibraryGridItem(
                                                 title = album.title,
+                                                captionSpacing = 8.dp,
+                                                titleStyle = IosTypography.body.copy(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium),
                                                 subtitle = album.artist.joinToString(" / ") { it.name },
                                                 cover = album.cover,
                                                 onClick = { onAlbumClick(album.id.toString()) },
@@ -542,15 +579,7 @@ fun LibraryMobileLayout(
                                         repeat(albumColumns - row.size) { Spacer(Modifier.weight(1f)) }
                                     }
                                 }
-                                if (albumState.isLoading || albumState.isLoadingMore || albumState.error != null || albumState.hasMore) {
-                                    item(key = "album-pagination") {
-                                        CollectionFooter(
-                                            loading = albumState.isLoading || albumState.isLoadingMore,
-                                            failed = albumState.error != null,
-                                            onClick = if (albumState.items.isEmpty() || albumState.retryFromStart) onRefreshAlbums else onLoadMoreAlbums,
-                                        )
-                                    }
-                                }
+                                collectionPagingFooter("album-pagination", albumState, onRefreshAlbums, onLoadMoreAlbums)
                             }
                             if (showsPodcasts && podcastsEnabled) {
                                 if (mergeAlbumPodcasts) {
@@ -566,11 +595,11 @@ fun LibraryMobileLayout(
                             }
                         }
 
-                        LibraryPage.Downloads -> Unit
+                        LibraryPage.Artists, LibraryPage.Downloads -> Unit
 
                         LibraryPage.Cloud -> {
                             cloudState?.let { state ->
-                                libraryCloudItems(state, playerConnection, query) { cloudViewModel?.loadMore() }
+                                libraryCloudItems(state, playerConnection, query, cloudViewModel)
                             }
                         }
 
@@ -586,13 +615,11 @@ fun LibraryMobileLayout(
         overlay = currentOverlay,
         onDismiss = { currentOverlay = OverlayState.None },
         onUpdateOverlay = { currentOverlay = it },
-        playlistViewModel = playlistViewModel,
         playerViewModel = playerViewModel,
     )
 
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun LibraryCollectionRefresh(
     enabled: Boolean,
@@ -601,28 +628,21 @@ internal fun LibraryCollectionRefresh(
     onRefresh: () -> Unit,
     content: @Composable () -> Unit,
 ) {
-    val state = rememberPullToRefreshState()
-    Box(
-        modifier = Modifier.fillMaxSize().pullToRefresh(
-            isRefreshing = enabled && isRefreshing,
-            enabled = enabled,
+    val modifier = Modifier.fillMaxSize().glasmioHorizontalEdgeToEdge()
+    if (enabled) {
+        GlasmioPullToRefreshBox(
+            modifier = modifier,
+            isRefreshing = isRefreshing,
             onRefresh = onRefresh,
-            state = state,
-        ),
-    ) {
-        Box(Modifier.fillMaxSize().pullToRefreshRebound(state, isRefreshing, enabled)) { content() }
-        if (enabled) {
-            PullToRefreshDefaults.Indicator(
-                isRefreshing = isRefreshing,
-                state = state,
-                modifier = Modifier.align(Alignment.TopCenter).padding(top = topPadding),
-            )
-        }
+            indicatorPadding = glasmioHorizontalContentPadding(PaddingValues(top = topPadding)),
+        ) { content() }
+    } else {
+        Box(modifier) { content() }
     }
 }
 
 @Composable
-private fun LibraryCollectionHeading(title: String) {
+internal fun LibraryCollectionHeading(title: String) {
     Text(
         title,
         style = IosTypography.title2,
@@ -631,23 +651,68 @@ private fun LibraryCollectionHeading(title: String) {
     )
 }
 
+private fun LazyListScope.collectionPagingFooter(
+    key: String,
+    state: LibraryCollectionState<*>,
+    onRefresh: () -> Unit,
+    onLoadMore: () -> Unit,
+) {
+    val loading = state.isLoading || state.isLoadingMore
+    if (loading || state.error != null || state.hasMore) {
+        item(key) {
+            if (!loading && state.error == null && state.hasMore) {
+                AutomaticPagination(state.nextOffset, onLoadMore)
+            }
+            CollectionFooter(
+                loading = loading || state.error == null,
+                onRetry = if (state.items.isEmpty() || state.retryFromStart) onRefresh else onLoadMore,
+            )
+        }
+    }
+}
+
 @Composable
-private fun CollectionFooter(loading: Boolean, failed: Boolean, onClick: () -> Unit) {
+private fun CollectionFooter(loading: Boolean, onRetry: () -> Unit) {
     if (loading) {
         Box(Modifier.fillMaxWidth().height(88.dp), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = LocalGlassColors.current.accent)
+            MeiloXProgressIndicator(color = LocalGlassColors.current.accent)
         }
     } else {
         GlasmioGroupedList {
             GlasmioListRow(
-                title = stringResource(if (failed) R.string.retry else R.string.library_load_more),
-                subtitle = if (failed) stringResource(R.string.library_collection_load_failed) else null,
-                systemName = if (failed) "arrow.clockwise" else "chevron.down",
+                title = stringResource(R.string.retry),
+                subtitle = stringResource(R.string.library_collection_load_failed),
+                systemName = "arrow.clockwise",
                 showTopSeparator = false,
-                onClick = onClick,
+                onClick = onRetry,
             )
         }
     }
+}
+
+/** Columns follow the available list width, including sidebar and split-window resizing. */
+@Composable
+internal fun LibraryLandscapeSongRow(
+    song: MediaMetadata,
+    onClick: () -> Unit,
+    onMoreClick: (Rect) -> Unit,
+    showDivider: Boolean = true,
+) {
+    LandscapeMediaRow(
+        landscape = true,
+        image = song.coverUrl,
+        title = song.title,
+        trackRef = song.trackRef,
+        hasAlternateVersion = song.hasAlternateVersion,
+        artist = song.artists.joinToString(" / ") { it.name },
+        detail = formatDuration(song.duration),
+        onClick = onClick,
+        album = song.album.title,
+        favorite = true,
+        fullWidthTrackPress = true,
+        showDivider = showDivider,
+        onMore = onMoreClick,
+    )
 }
 
 @Composable
@@ -655,174 +720,150 @@ private fun LibrarySongRow(
     song: MediaMetadata,
     onClick: () -> Unit,
     onMoreClick: (Rect) -> Unit,
+    menuAnchorState: TrackMenuAnchorState,
+    showDivider: Boolean = true,
 ) {
-    var menuAnchor by remember { mutableStateOf(Rect.Zero) }
-    LibraryMediaRow(
+    LandscapeMediaRow(
+        modifier = Modifier.padding(horizontal = if (rememberDeviceInfo().usesWideLayout) 0.dp else 4.dp),
         image = song.coverUrl,
         title = song.title,
-        subtitle = song.artists.joinToString(" / ") { it.name },
+        trackRef = song.trackRef,
+        hasAlternateVersion = song.hasAlternateVersion,
+        artist = song.artists.joinToString(" / ") { it.name },
+        detail = if (rememberDeviceInfo().usesWideLayout) formatDuration(song.duration) else "",
         onClick = onClick,
-        trailing = {
-            Box(
-                Modifier.size(44.dp).onGloballyPositioned { menuAnchor = it.boundsInWindow() }
-                    .clip(ContinuousRoundedRectangle(22.dp)).clickable(
-                    interactionSource = null,
-                    indication = null,
-                    onClick = { onMoreClick(menuAnchor) },
-                ),
-                contentAlignment = Alignment.Center,
-            ) {
-                SfIcon(
-                    "ellipsis",
-                    stringResource(R.string.more_actions_title),
-                    size = 18.dp,
-                )
-            }
+        album = song.album.title,
+        favorite = true,
+        fullWidthTrackPress = true,
+        showDivider = showDivider,
+        onMore = onMoreClick,
+        menuAnchorState = menuAnchorState,
+    )
+}
+
+@Composable
+internal fun LibraryPlaylistRow(
+    image: String,
+    title: String,
+    creator: String,
+    trackCount: Int,
+    modifier: Modifier,
+    showDivider: Boolean,
+    onClick: () -> Unit,
+    isLikedPlaylist: Boolean = false,
+) {
+    LandscapeMediaRow(
+        modifier = modifier,
+        image = image,
+        title = title,
+        artist = creator,
+        detail = stringResource(R.string.playlist_song_count, trackCount),
+        onClick = onClick,
+        navigationArrow = true,
+        fullWidthTrackPress = true,
+        showDivider = showDivider,
+        artworkSize = LibraryPlaylistArtworkSize,
+        artworkSpacing = 16.dp,
+        artwork = { coverModifier ->
+            if (isLikedPlaylist) LikedPlaylistArtwork(image, coverModifier)
+            else PlaylistArtwork(image, coverModifier)
         },
     )
 }
 
-@Composable
-private fun LibraryPlaylistRow(playlist: Playlist, onClick: () -> Unit) {
-    LibraryMediaRow(
-        playlist.cover,
-        playlist.title,
-        stringResource(R.string.playlist_song_count, playlist.count),
-        onClick,
-    )
-}
-
-@Composable
-private fun LibraryMediaRow(
-    image: String,
-    title: String,
-    subtitle: String,
-    onClick: () -> Unit,
-    trailing: (@Composable () -> Unit)? = null,
-) {
-    val colors = LocalGlassColors.current
-    Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        AsyncImage(
-            image,
-            null,
-            Modifier.size(54.dp).clip(ContinuousRoundedRectangle(9.dp)),
-            contentScale = ContentScale.Crop,
-        )
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                title,
-                style = IosTypography.body,
-                color = colors.content,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                subtitle,
-                style = IosTypography.caption,
-                color = colors.secondaryContent,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        trailing?.let { trailingContent ->
-            CompositionLocalProvider(LocalGroupedListIconColor provides colors.content) {
-                trailingContent()
-            }
-        } ?: SfIcon("chevron.forward", null, size = 12.dp, tint = colors.separator)
-    }
-}
-
-private fun LazyListScope.libraryPodcastItems(
-    navController: com.ljyh.mei.ui.navigation.MeiNavigator,
+internal fun LazyListScope.libraryPodcastItems(
+    navController: MeiNavigator,
     state: PodcastUiState,
     viewModel: PodcastViewModel,
     query: String,
     columns: Int,
+    rowSpacing: Dp = 0.dp,
 ) {
-    val podcasts = state.subscribedPodcasts.filterIfSearching(query) { podcast ->
-        podcast.name.containsQuery(query) ||
-            podcast.host?.nickname.containsQuery(query) ||
-            podcast.category.containsQuery(query) ||
-            podcast.description.containsQuery(query) ||
-            podcast.recommendation.containsQuery(query)
-    }
-    items(podcasts.chunked(columns), key = { "podcasts-${it.first().id}" }) { row ->
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+    val podcasts = state.personalPodcasts.filterIfSearching(query) { it.matchesLibraryPodcastQuery(query) }
+    items(podcasts.chunked(columns), key = { row -> row.first().let { "podcasts-${it.providerId}:${it.id}" } }) { row ->
+        Row(Modifier.fillMaxWidth().padding(bottom = rowSpacing), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             row.forEach { podcast ->
                 LibraryGridItem(
                     title = podcast.name,
-                    subtitle = podcast.host?.nickname ?: podcast.category.orEmpty(),
+                    subtitle = podcast.personalPodcastSubtitle().orEmpty(),
                     cover = podcast.picUrl.orEmpty(),
-                    onClick = {
-                        Screen.PodcastDetail.navigate(navController) { addPath(podcast.id.toString()) }
-                    },
+                    onClick = { podcast.navigateToPodcastDetail(navController) },
                     modifier = Modifier.weight(1f),
                 )
             }
             repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
         }
     }
+    if (state.hasCreatedPodcastFooter) item("library-created-podcast-pagination") {
+        CreatedPodcastFooter(state, viewModel)
+    }
     val loading = state.isSubscriptionsLoading || state.isLoadingMoreSubscriptions ||
         (!state.subscriptionsLoaded && state.subscriptionsError == null)
     val failed = state.subscriptionsError != null || state.subscriptionsLoadMoreError != null
     if (loading || failed || state.hasMoreSubscriptions) {
         item(key = "library-podcast-pagination") {
+            if (!loading && !failed && state.hasMoreSubscriptions) {
+                AutomaticPagination(viewModel to state.subscriptionOffset, viewModel::loadMoreSubscriptions)
+            }
             CollectionFooter(
-                loading = loading,
-                failed = failed,
-                onClick = if (!state.subscriptionsLoaded || state.subscriptionsError != null) {
+                loading = loading || !failed,
+                onRetry = if (!state.subscriptionsLoaded || state.subscriptionsError != null) {
                     viewModel::refresh
                 } else viewModel::loadMoreSubscriptions,
             )
         }
-    } else if (podcasts.isEmpty()) {
+    } else if (podcasts.isEmpty() && !state.hasCreatedPodcastFooter) {
         item(key = "library-podcast-empty") {
+            val message = when {
+                query.isNotEmpty() -> R.string.no_search_results
+                state.supportsCreatedPodcasts -> R.string.podcast_empty_personal
+                else -> R.string.podcast_empty_subscriptions
+            }
             EmptyState(
-                stringResource(if (query.isNotEmpty()) R.string.no_search_results else R.string.podcast_empty_subscriptions),
+                stringResource(message),
                 SfSymbol.Microphone,
             )
         }
     }
 }
 
-private fun LazyListScope.libraryCloudItems(
+private fun OnlinePodcast.matchesLibraryPodcastQuery(query: String): Boolean =
+    name.containsQuery(query) || host?.nickname.containsQuery(query) || category.containsQuery(query) ||
+        description.containsQuery(query) || recommendation.containsQuery(query)
+
+internal fun LazyListScope.libraryCloudItems(
     state: CloudMusicUiState,
     playerConnection: PlayerConnection?,
     query: String,
-    onLoadMore: () -> Unit,
+    viewModel: CloudMusicViewModel?,
 ) {
-    val songs = state.page?.songs.orEmpty().filterIfSearching(query) { song ->
-        song.name.containsQuery(query) ||
-            song.artist.containsQuery(query) ||
-            song.album.containsQuery(query)
-    }
+    val songs = state.page?.songs.orEmpty().filterIfSearching(query) { it.matchesCloudQuery(query) }
+    val hasMore = state.page?.hasMore == true
     when {
         state.isLoading && state.page == null -> item(key = "library-cloud-loading") {
             Box(Modifier.fillMaxWidth()) {
                 Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
+                    MeiloXProgressIndicator()
                 }
             }
         }
-        songs.isEmpty() -> item(key = "library-cloud-empty") {
+        songs.isEmpty() && !hasMore && !state.isLoadingMore && state.loadMoreError == null -> item(key = "library-cloud-empty") {
             EmptyState(
                 if (query.isNotEmpty()) stringResource(R.string.no_search_results)
-                else state.error ?: stringResource(R.string.library_empty_songs),
+                else state.error ?: stringResource(if (state.isNetease) R.string.library_empty_songs else R.string.cloud_music_empty),
                 SfSymbol.Cloud,
             )
         }
-        else -> groupedLazyItems(
+        songs.isNotEmpty() -> groupedLazyItems(
             items = songs,
             key = { "cloud-${it.id}" },
             contentType = "cloud-song",
         ) { song, index ->
-            GlasmioListRow(
+            GroupedSongRow(
                 title = song.name,
+                artist = song.artist,
                 subtitle = listOf(song.artist, song.album).filter(String::isNotBlank).joinToString(" · "),
+                detail = if (song.trackId == null) stringResource(R.string.playlist_order_unavailable) else null,
                 showTopSeparator = index > 0,
                 leading = {
                     AsyncImage(
@@ -832,31 +873,20 @@ private fun LazyListScope.libraryCloudItems(
                         contentScale = ContentScale.Crop,
                     )
                 },
-                onClick = {
-                    val queue = songs.map { item ->
-                        val mediaItem = MediaMetadata(
-                            id = item.id,
-                            title = item.name,
-                            coverUrl = item.coverUrl.orEmpty(),
-                            artists = listOf(MediaMetadata.Artist(item.artist.hashCode().toLong(), item.artist)),
-                            duration = item.durationMs,
-                            album = MediaMetadata.Album(item.album.hashCode().toLong(), item.album),
-                        ).toMediaItem()
-                        mediaItem.mediaId to mediaItem
-                    }
-                    playerConnection?.playQueue(ListQueue("library-cloud", "Cloud", queue, index))
-                },
+                onClick = if (song.trackId == null) null else ({
+                    viewModel?.playbackQueue("Cloud", song.id, query)?.let { playerConnection?.playQueue(it) }
+                }),
             )
         }
     }
-    if (state.page?.hasMore == true || state.isLoadingMore || state.loadMoreError != null) {
+    if (hasMore || state.isLoadingMore || state.loadMoreError != null) {
         item(key = "library-cloud-pagination") {
-            CloudMusicPaginationFooter(state, onLoadMore)
+            CloudMusicPaginationFooter(state, { viewModel?.loadMore() }, ownerKey = viewModel)
         }
     }
 }
 
-private fun LazyListScope.libraryHistoryItems(
+internal fun LazyListScope.libraryHistoryItems(
     state: HistoryUiState,
     playerConnection: PlayerConnection?,
     query: String,
@@ -869,7 +899,7 @@ private fun LazyListScope.libraryHistoryItems(
     if (state.isRefreshing && state.items.isEmpty()) {
         item(key = "library-history-loading") {
             Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
+                MeiloXProgressIndicator()
             }
         }
     } else if (visibleHistory.isEmpty()) {
@@ -882,37 +912,29 @@ private fun LazyListScope.libraryHistoryItems(
                 },
                 symbol = SfSymbol.Clock,
                 description = if (query.isEmpty() && state.error == null) {
-                    stringResource(R.string.no_listening_history_description)
+                    stringResource(state.emptyDescriptionRes)
                 } else {
                     null
                 },
             )
         }
     } else {
-        groupedLazyItems(
-            items = visibleHistory,
-            key = { it.key },
-            contentType = "history-item",
-        ) { item, index ->
-            GlasmioListRow(
+        framedMediaItems(visibleHistory, key = { it.key }, contentType = "history-item") { item, index ->
+            GroupedSongRow(
                 title = item.song.title,
-                subtitle = item.song.artists.joinToString(" / ") { it.name },
+                artist = item.song.artists.joinToString(" / ") { it.name },
+                trackRef = item.song.trackRef,
+                hasAlternateVersion = item.song.hasAlternateVersion,
                 detail = item.playedAt?.let { DateUtils.getRelativeTimeSpanString(it).toString() },
+                detailAsSubheadline = true,
                 showTopSeparator = index > 0,
-                leading = {
-                    AsyncImage(
-                        item.song.coverUrl,
-                        null,
-                        Modifier.size(44.dp).clip(ContinuousRoundedRectangle(10.dp)),
-                        contentScale = ContentScale.Crop,
-                    )
-                },
+                leading = { FramedMediaArtwork(item.song.coverUrl) },
                 onClick = {
                     playerConnection?.playQueue(
                         ListQueue(
                             id = "library-history",
                             title = "History",
-                            items = visibleHistory.map { it.song.id.toString() to null },
+                            items = visibleHistory.map { entry -> entry.song.toMediaItem().let { it.mediaId to it } },
                             startIndex = index,
                         ),
                     )
@@ -936,7 +958,7 @@ private fun Playlist.matchesQuery(query: String): Boolean =
         description.containsQuery(query)
 
 @Composable
-private fun EmptyState(text: String, symbol: SfSymbol, description: String? = null) {
+internal fun EmptyState(text: String, symbol: SfSymbol, description: String? = null) {
     Column(
         Modifier.fillMaxWidth().padding(vertical = 52.dp),
         horizontalAlignment = Alignment.CenterHorizontally,

@@ -24,7 +24,7 @@ data class LyricResult(
     ) {
         data class Data(
             @SerializedName("songID")
-            val songID: Int,
+            val songID: Long,
             @SerializedName("songName")
             val songName: String,
             @SerializedName("songType")
@@ -79,7 +79,7 @@ data class LyricResult(
 
             data class Track(
                 @SerializedName("id")
-                val id: Int,
+                val id: Long,
                 @SerializedName("type")
                 val type: Int,
                 @SerializedName("mid")
