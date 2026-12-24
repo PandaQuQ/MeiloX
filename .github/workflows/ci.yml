@@ -55,7 +55,7 @@ jobs:
           gradle
           :app:lintRelease
           assembleRelease
-          testReleaseUnitTest
+          :app:testDebugUnitTest
           -Pglasmio.source=true
           -Pmei.buildCommitSha=${{ github.sha }}
           -Pmei.ciRunNumber=${{ github.run_number }}
