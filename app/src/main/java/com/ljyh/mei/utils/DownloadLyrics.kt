@@ -1,6 +1,9 @@
 package com.ljyh.mei.utils
 
 import com.ljyh.mei.data.model.Lyric
+import com.ljyh.mei.data.model.availableLrc
+import com.ljyh.mei.ui.model.LyricData
+import com.ljyh.mei.ui.model.LyricSource
 import com.ljyh.mei.utils.lyric.TTMLParser
 import com.ljyh.mei.utils.lyric.YRCParser
 import com.mocharealm.accompanist.lyrics.core.model.ISyncedLine
@@ -15,7 +18,7 @@ internal object DownloadLyrics {
 
     fun plainNetEase(lyric: Lyric?): String? {
         if (lyric?.pureMusic == true) return "[00:00.00]纯音乐，请欣赏"
-        val main = lyric?.lrc?.lyric?.withoutContributorMetadata()
+        val main = lyric?.availableLrc?.withoutContributorMetadata()
             ?.takeIf(lrcTimeline::containsMatchIn) ?: return null
         val translation = sequenceOf(lyric.tlyric?.lyric, lyric.ytlrc?.lyric)
             .mapNotNull { it?.withoutContributorMetadata() }
@@ -37,7 +40,13 @@ internal object DownloadLyrics {
         return runCatching { encode(YRCParser.parse(yrc, translation)) }.getOrNull()
     }
 
-    private fun encode(lyrics: SyncedLyrics): String? = lyrics.lines
+    fun forTag(data: LyricData): String? = when {
+        data.isPureMusic -> "[00:00.00]纯音乐，请欣赏"
+        data.source == LyricSource.Empty || data.source == LyricSource.Loading -> null
+        else -> encode(data.lyricLine)
+    }
+
+    fun encode(lyrics: SyncedLyrics): String? = lyrics.lines
         .flatMap(::records)
         .sortedBy(Record::time)
         .joinToString("\n") { "[${timestamp(it.time)}]${it.text}" }

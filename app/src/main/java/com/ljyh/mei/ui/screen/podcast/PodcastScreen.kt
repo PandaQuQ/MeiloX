@@ -1,5 +1,12 @@
 package com.ljyh.mei.ui.screen.podcast
 
+import android.net.Uri
+import com.ljyh.mei.ui.component.AutomaticPagination
+import com.ljyh.mei.ui.component.MeiloXProgressIndicator
+import com.ljyh.mei.ui.component.home.homeArtworkBorder
+import com.ljyh.mei.ui.component.item.rememberTrackMenuAnchorState
+import com.ljyh.mei.ui.component.item.FixedCardCaption
+import io.github.neoruaa.glasmio.core.swipeBackExcluded
 import com.ljyh.mei.ui.component.utils.rememberAlertContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -16,13 +23,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -30,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
@@ -39,48 +47,74 @@ import com.ljyh.mei.ui.screen.playlist.DetailSelectionToolbar
 import com.ljyh.mei.ui.screen.playlist.detailMenuItems
 import com.ljyh.mei.ui.screen.playlist.matchesPlaylistSearch
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import coil3.compose.AsyncImage
 import com.kyant.capsule.ContinuousRoundedRectangle
 import com.ljyh.mei.R
-import com.ljyh.mei.constants.CookieKey
+import com.ljyh.mei.constants.HomeRowHorizontalPadding
+import com.ljyh.mei.constants.homeCardSpacing
+import com.ljyh.mei.constants.homePlaylistCardSize
+import com.ljyh.mei.ui.component.utils.rememberDeviceInfo
 import com.ljyh.mei.data.model.MediaMetadata
-import com.ljyh.mei.data.model.melox.Podcast
-import com.ljyh.mei.data.model.toMediaItem
-import com.ljyh.mei.data.model.toMediaMetadata
-import com.ljyh.mei.playback.queue.ListQueue
-import com.ljyh.mei.ui.component.GlobalProfileAvatarButton
+import com.ljyh.mei.data.model.mediaId
+import com.ljyh.mei.data.model.toSourceTrack
+import com.ljyh.mei.source.shared.OnlinePodcast as Podcast
+import com.ljyh.mei.source.shared.VOICE_COLLECTION_KIND
+import com.ljyh.mei.ui.component.globalProfileHeaderAction
 import com.ljyh.mei.ui.component.item.Track
 import io.github.neoruaa.glasmio.ui.GlasmioButton
 import io.github.neoruaa.glasmio.ui.GlasmioSegmentedControl
-import io.github.neoruaa.glasmio.scaffold.GlasmioPinnedListPage
+import com.ljyh.mei.ui.navigation.MeiloXPinnedListPage
+import com.ljyh.mei.ui.navigation.MeiNavigator
 import io.github.neoruaa.glasmio.ui.GlasmioListRow
+import io.github.neoruaa.glasmio.ui.GlasmioListRowText
 import io.github.neoruaa.glasmio.core.IosTypography
+import io.github.neoruaa.glasmio.core.IosCardGroupSpacing
 import io.github.neoruaa.glasmio.core.LocalGlassColors
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.icons.SfSymbol
 import com.ljyh.mei.ui.local.LocalNavController
 import com.ljyh.mei.ui.local.LocalPlayerAwareWindowInsets
+import io.github.neoruaa.glasmio.scaffold.glasmioHorizontalContentPadding
+import io.github.neoruaa.glasmio.scaffold.glasmioHorizontalEdgeToEdge
 import com.ljyh.mei.ui.local.LocalPlayerConnection
 import com.ljyh.mei.ui.screen.Screen
-import com.ljyh.mei.ui.screen.main.library.component.groupedLazyItems
+import com.ljyh.mei.ui.component.item.FramedMediaArtwork
+import com.ljyh.mei.ui.component.item.framedMediaItems
 import com.ljyh.mei.ui.screen.playlist.component.PlaylistHeader
 import com.ljyh.mei.ui.screen.playlist.component.PlaylistShimmer
 import com.ljyh.mei.ui.screen.playlist.component.PlaylistSurface
+import com.ljyh.mei.ui.screen.playlist.component.formatCompactCount
 import com.ljyh.mei.utils.rememberPreference
-import kotlinx.coroutines.flow.distinctUntilChanged
 
 private const val MaxAutomaticRestorationPages = 3
+
+internal fun Podcast.navigateToPodcastDetail(navigator: MeiNavigator) {
+    Screen.PodcastDetail.navigate(navigator) {
+        addPath(Uri.encode(id))
+        addQuery("providerId", Uri.encode(providerId))
+        if (isVoiceCollection) addQuery("kind", VOICE_COLLECTION_KIND)
+    }
+}
+
+@Composable
+internal fun Podcast.personalPodcastSubtitle(): String? = when {
+    isPrivate -> stringResource(R.string.private_playlist_only_me)
+    !host?.nickname.isNullOrBlank() -> host?.nickname
+    isVoiceCollection -> stringResource(R.string.library_filter_created)
+    else -> category
+}
 
 @Composable
 fun PodcastScreen(
@@ -91,14 +125,12 @@ fun PodcastScreen(
     val navController = LocalNavController.current
     val insets = LocalPlayerAwareWindowInsets.current
     val bottomPadding = insets.asPaddingValues().calculateBottomPadding()
-    val cookie by rememberPreference(CookieKey, defaultValue = "")
-    val isVisitor = cookie.isBlank()
+    val isVisitor = !state.isSignedIn
     val listState = rememberLazyListState()
-    val colors = LocalGlassColors.current
-    val pageBackground = if (state.selectedTab == PodcastTab.Subscriptions || colors.isDark) {
-        colors.groupedBackground
-    } else {
-        Color.White
+    var refreshingTab by remember { mutableStateOf<PodcastTab?>(null) }
+    val refreshLoading = refreshingTab?.let(state::isLoadingTab) == true
+    LaunchedEffect(refreshLoading) {
+        if (!refreshLoading) refreshingTab = null
     }
 
     LaunchedEffect(state.selectedTab, isVisitor) {
@@ -106,19 +138,8 @@ fun PodcastScreen(
             viewModel.ensureSubscriptionsLoaded()
         }
     }
-    LaunchedEffect(listState, state.selectedTab) {
-        if (state.selectedTab != PodcastTab.Subscriptions) return@LaunchedEffect
-        snapshotFlow {
-            val layout = listState.layoutInfo
-            (layout.visibleItemsInfo.lastOrNull()?.index ?: -1) to layout.totalItemsCount
-        }.distinctUntilChanged().collect { (lastVisibleIndex, totalItemsCount) ->
-            if (totalItemsCount > 0 && lastVisibleIndex >= totalItemsCount - 1) {
-                viewModel.loadMoreSubscriptions()
-            }
-        }
-    }
 
-    GlasmioPinnedListPage(
+    MeiloXPinnedListPage(
         title = stringResource(R.string.podcasts),
         bottomPadding = bottomPadding,
         listState = listState,
@@ -126,23 +147,29 @@ fun PodcastScreen(
         largeTitleHorizontalPadding = 16.dp,
         verticalArrangement = Arrangement.spacedBy(0.dp),
         onNavigateBack = if (isNavigationTab) null else ({ navController.navigateUp() }),
-        actions = {
-            if (isNavigationTab) GlobalProfileAvatarButton()
-        },
-        backgroundColor = pageBackground,
+        actions = { listOfNotNull(if (isNavigationTab) globalProfileHeaderAction() else null) },
+        isRefreshing = refreshingTab == state.selectedTab && refreshLoading,
+        onRefresh = if (!isVisitor) ({
+            val current = viewModel.state.value
+            val tab = current.selectedTab
+            if (!current.isLoadingTab(tab)) {
+                viewModel.refresh()
+                if (viewModel.state.value.isLoadingTab(tab)) refreshingTab = tab
+            }
+        }) else null,
     ) {
         item(key = "podcast-tabs") {
-            Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 22.dp)) {
-                GlasmioSegmentedControl(
-                    items = listOf(
-                        PodcastTab.Discover to stringResource(R.string.podcast_discover),
-                        PodcastTab.Subscriptions to stringResource(R.string.podcast_my_subscriptions),
+            GlasmioSegmentedControl(
+                items = listOf(
+                    PodcastTab.Discover to stringResource(R.string.podcast_discover),
+                    PodcastTab.Subscriptions to stringResource(
+                        if (state.supportsCreatedPodcasts) R.string.podcast_my_podcasts else R.string.podcast_my_subscriptions,
                     ),
-                    selected = state.selectedTab,
-                    onSelected = viewModel::selectTab,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
+                ),
+                selected = state.selectedTab,
+                onSelected = viewModel::selectTab,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = IosCardGroupSpacing),
+            )
         }
 
         if (state.selectedTab == PodcastTab.Discover) {
@@ -171,7 +198,7 @@ fun PodcastScreen(
                             if (state.selectedCategoryId == null) R.string.podcast_for_you else R.string.podcast_category,
                         ),
                         podcasts = visible,
-                        onClick = { Screen.PodcastDetail.navigate(navController) { addPath(it.toString()) } },
+                        onClick = { it.navigateToPodcastDetail(navController) },
                     )
                 }
             }
@@ -180,87 +207,102 @@ fun PodcastScreen(
                     PodcastSection(
                         title = stringResource(R.string.podcast_featured),
                         podcasts = featured,
-                        onClick = { Screen.PodcastDetail.navigate(navController) { addPath(it.toString()) } },
+                        onClick = { it.navigateToPodcastDetail(navController) },
                     )
                 }
+            }
+        } else if (isVisitor) {
+            item(key = "podcast-subscriptions-sign-in") {
+                PodcastSubscriptionsEmptyState(
+                    title = stringResource(
+                        if (state.supportsCreatedPodcasts) R.string.podcast_personal_sign_in else R.string.podcast_subscriptions_sign_in,
+                    ),
+                    description = if (state.supportsCreatedPodcasts) null else stringResource(R.string.podcast_subscriptions_sign_in_description),
+                    actionLabel = stringResource(R.string.library_sign_in),
+                    onAction = { Screen.NeteaseLogin.navigate(navController) { viewModel.providerId?.let { addQuery("providerId", it) } } },
+                )
             }
         } else {
-            when {
-                isVisitor -> item(key = "podcast-subscriptions-sign-in") {
-                    PodcastSubscriptionsEmptyState(
-                        title = stringResource(R.string.podcast_subscriptions_sign_in),
-                        description = stringResource(R.string.podcast_subscriptions_sign_in_description),
-                        actionLabel = stringResource(R.string.library_sign_in),
-                        onAction = { Screen.NeteaseLogin.navigate(navController) },
-                    )
+            personalPodcastItems(state, viewModel, navController)
+        }
+    }
+}
+
+private fun PodcastUiState.isLoadingTab(tab: PodcastTab): Boolean = when (tab) {
+    PodcastTab.Discover -> isLoading
+    PodcastTab.Subscriptions -> isSubscriptionsLoading || isCreatedPodcastsLoading
+}
+
+private fun LazyListScope.personalPodcastItems(
+    state: PodcastUiState,
+    viewModel: PodcastViewModel,
+    navigator: MeiNavigator,
+) {
+    val subscriptionsError = state.subscriptionsError ?: state.subscriptionsLoadMoreError
+    val initialSubscriptionLoad = !state.subscriptionsLoaded && subscriptionsError == null
+    val loadingSubscriptions = state.isSubscriptionsLoading || state.isLoadingMoreSubscriptions
+    val podcasts = state.personalPodcasts
+    podcastRows(podcasts, navigator)
+    if (state.hasCreatedPodcastFooter) {
+        item("podcast-created-pagination") { CreatedPodcastFooter(state, viewModel) }
+    }
+    when {
+        initialSubscriptionLoad -> item("podcast-subscriptions-loading") { InlineLoadingState() }
+        state.subscriptionsError != null && !state.subscriptionsLoaded -> {
+            item("podcast-subscriptions-error") { InlineErrorState(state.subscriptionsError, viewModel::refresh) }
+        }
+        state.hasMoreSubscriptions || loadingSubscriptions || subscriptionsError != null -> {
+            item("podcast-subscriptions-pagination") {
+                if (state.hasMoreSubscriptions && !loadingSubscriptions && subscriptionsError == null) {
+                    AutomaticPagination(state.subscriptionOffset, viewModel::loadMoreSubscriptions)
                 }
-                !state.subscriptionsLoaded && state.subscriptionsError == null -> {
-                    item(key = "podcast-subscriptions-loading") { InlineLoadingState() }
-                }
-                state.subscriptionsError != null && !state.subscriptionsLoaded -> {
-                    item(key = "podcast-subscriptions-error") {
-                        InlineErrorState(state.subscriptionsError) { viewModel.refresh() }
-                    }
-                }
-                state.subscribedPodcasts.isEmpty() && !state.hasMoreSubscriptions &&
-                    state.subscriptionsLoadMoreError == null -> item(key = "podcast-subscriptions-empty") {
-                    PodcastSubscriptionsEmptyState(
-                        title = stringResource(R.string.podcast_empty_subscriptions),
-                        description = stringResource(R.string.podcast_empty_subscriptions_description),
-                    )
-                }
-                else -> {
-                    groupedLazyItems(
-                        items = state.subscribedPodcasts,
-                        key = { "subscribed-podcast-${it.id}" },
-                        contentType = "subscribed-podcast",
-                        horizontalPadding = 16.dp,
-                    ) { podcast, index ->
-                        GlasmioListRow(
-                            title = podcast.name,
-                            subtitle = podcast.host?.nickname ?: podcast.category,
-                            detail = stringResource(R.string.podcast_program_count, podcast.programCount),
-                            showTopSeparator = index > 0,
-                            leading = {
-                                AsyncImage(
-                                    model = podcast.picUrl,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .clip(ContinuousRoundedRectangle(10.dp)),
-                                )
-                            },
-                            onClick = {
-                                Screen.PodcastDetail.navigate(navController) { addPath(podcast.id.toString()) }
-                            },
-                        )
-                    }
-                    if (state.hasMoreSubscriptions || state.isLoadingMoreSubscriptions ||
-                        state.subscriptionsLoadMoreError != null
-                    ) {
-                        item(key = "podcast-subscriptions-pagination") {
-                            PodcastPaginationFooter(
-                                failureMessage = state.subscriptionsLoadMoreError,
-                                onLoadMore = viewModel::loadMoreSubscriptions,
-                            )
-                        }
-                    }
-                }
+                PodcastPaginationFooter(
+                    failureMessage = subscriptionsError,
+                    onLoadMore = if (state.subscriptionsError != null) viewModel::refresh else viewModel::loadMoreSubscriptions,
+                )
             }
         }
+        podcasts.isEmpty() && !state.hasCreatedPodcastFooter -> item("podcast-subscriptions-empty") {
+            PodcastSubscriptionsEmptyState(
+                title = stringResource(
+                    if (state.supportsCreatedPodcasts) R.string.podcast_empty_personal else R.string.podcast_empty_subscriptions,
+                ),
+                description = if (state.supportsCreatedPodcasts) null else stringResource(R.string.podcast_empty_subscriptions_description),
+            )
+        }
+    }
+}
+
+private fun LazyListScope.podcastRows(podcasts: List<Podcast>, navigator: MeiNavigator) {
+    framedMediaItems(
+        entries = podcasts,
+        key = { "personal-podcast:${it.providerId}:${it.id}" },
+        contentType = "personal-podcast",
+        horizontalPadding = 16.dp,
+    ) { podcast, index ->
+        GlasmioListRow(
+            title = podcast.name,
+            subtitle = podcast.personalPodcastSubtitle(),
+            trailing = {
+                GlasmioListRowText(stringResource(R.string.podcast_program_count, podcast.programCount), secondary = true)
+            },
+            showTopSeparator = index > 0,
+            leading = { FramedMediaArtwork(podcast.picUrl) },
+            showDisclosure = true,
+            onClick = { podcast.navigateToPodcastDetail(navigator) },
+        )
     }
 }
 
 @Composable
 private fun PodcastCategorySelector(
-    categories: List<com.ljyh.mei.data.model.melox.PodcastCategory>,
-    selectedCategoryId: Long?,
-    onCategorySelected: (Long?) -> Unit,
+    categories: List<com.ljyh.mei.source.shared.OnlinePodcastCategory>,
+    selectedCategoryId: String?,
+    onCategorySelected: (String?) -> Unit,
 ) {
     LazyRow(
-        modifier = Modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(horizontal = 16.dp),
+        modifier = Modifier.fillMaxWidth().glasmioHorizontalEdgeToEdge().swipeBackExcluded(),
+        contentPadding = glasmioHorizontalContentPadding(PaddingValues(horizontal = 16.dp)),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         item(key = "podcast-category-recommended") {
@@ -307,9 +349,11 @@ private fun PodcastCategoryTab(
 private fun PodcastSection(
     title: String,
     podcasts: List<Podcast>,
-    onClick: (Long) -> Unit,
+    onClick: (Podcast) -> Unit,
 ) {
     val colors = LocalGlassColors.current
+    val isLandscape = rememberDeviceInfo().usesWideLayout
+    val cardSize = homePlaylistCardSize(isLandscape)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
             text = title,
@@ -319,11 +363,12 @@ private fun PodcastSection(
             modifier = Modifier.padding(horizontal = 16.dp),
         )
         LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier.fillMaxWidth().glasmioHorizontalEdgeToEdge().swipeBackExcluded(),
+            contentPadding = glasmioHorizontalContentPadding(PaddingValues(horizontal = HomeRowHorizontalPadding)),
+            horizontalArrangement = Arrangement.spacedBy(homeCardSpacing(isLandscape)),
         ) {
             items(podcasts, key = { it.id }) { podcast ->
-                PodcastRecommendationCard(podcast, onClick)
+                PodcastRecommendationCard(podcast, cardSize, onClick)
             }
         }
     }
@@ -332,10 +377,12 @@ private fun PodcastSection(
 @Composable
 private fun PodcastRecommendationCard(
     podcast: Podcast,
-    onClick: (Long) -> Unit,
+    cardSize: Dp,
+    onClick: (Podcast) -> Unit,
 ) {
+    val coverShape = ContinuousRoundedRectangle(8.dp)
     Column(
-        modifier = Modifier.width(172.dp).clickable { onClick(podcast.id) },
+        modifier = Modifier.width(cardSize).clickable { onClick(podcast) },
     ) {
         AsyncImage(
             model = podcast.picUrl,
@@ -344,62 +391,56 @@ private fun PodcastRecommendationCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
-                .clip(ContinuousRoundedRectangle(14.dp)),
-        )
-        Text(
-            text = podcast.name,
-            style = IosTypography.subheadline,
-            fontWeight = FontWeight.Medium,
-            color = LocalGlassColors.current.content,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 8.dp),
+                .clip(coverShape).homeArtworkBorder(coverShape),
         )
         val subtitle = podcast.recommendation?.takeIf(String::isNotBlank)
             ?: podcast.host?.nickname?.takeIf(String::isNotBlank)
-        subtitle?.let {
-            Text(
-                text = it,
-                style = IosTypography.caption,
-                color = LocalGlassColors.current.secondaryContent,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        FixedCardCaption(
+            title = podcast.name,
+            subtitle = subtitle.orEmpty(),
+            modifier = Modifier.padding(top = 8.dp),
+        )
     }
 }
 
 @Composable
 fun PodcastDetailScreen(
-    id: Long,
+    id: String,
     viewModel: PodcastDetailViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsState()
     val navController = LocalNavController.current
     val playerConnection = LocalPlayerConnection.current
     val context = androidx.compose.ui.platform.LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
-    val downloadViewModel: com.ljyh.mei.ui.screen.playlist.PlaylistViewModel = hiltViewModel()
-    val selection = rememberDetailSelection(id)
+    val sourceViewModel: com.ljyh.mei.ui.screen.source.SourceContentViewModel = hiltViewModel()
+    val detail = state.detail
+    val hasDetail = detail != null
+    val isVoiceCollection = detail?.podcast?.isVoiceCollection == true
+    val showSubscription = hasDetail && state.canSubscribe && !isVoiceCollection && detail?.podcast?.isPrivate != true
+    val queueId = if (isVoiceCollection) "voice_collection_$id" else "podcast_$id"
+    var trackMenu by remember(id, hasDetail) { mutableStateOf<Pair<com.ljyh.mei.source.api.Track, androidx.compose.ui.geometry.Rect>?>(null) }
+    val trackMenuAnchor = rememberTrackMenuAnchorState()
+    val selection = rememberDetailSelection(id to hasDetail)
     val listState = rememberLazyListState()
     var restoredListIndex by remember(id, listState) { androidx.compose.runtime.mutableIntStateOf(listState.firstVisibleItemIndex) }
     var restorationRequests by remember(id) { androidx.compose.runtime.mutableIntStateOf(0) }
     var waitingForRestorationPage by remember(id) { mutableStateOf(false) }
     var restorationStopped by remember(id) { mutableStateOf(false) }
-    val detail = state.detail
     val restorationTarget = detail?.let {
         minOf(restoredListIndex, maxOf(it.totalCount, it.podcast.programCount, it.programs.size))
     } ?: restoredListIndex
     val needsRestorationPage = detail != null && detail.hasMore && detail.programs.size < restorationTarget
     val restoringPrograms = needsRestorationPage && !restorationStopped &&
         (restorationRequests < MaxAutomaticRestorationPages || waitingForRestorationPage)
-    var searchActive by remember(id) { mutableStateOf(false) }
-    var query by remember(id) { mutableStateOf("") }
-    var searchResults by remember(id) { mutableStateOf<List<MediaMetadata>>(emptyList()) }
-    var searching by remember(id) { mutableStateOf(false) }
-    var searchError by remember(id) { mutableStateOf<String?>(null) }
-    var pendingDownload by remember(id) { mutableStateOf<List<MediaMetadata>?>(null) }
-    var preparingDownload by remember(id) { mutableStateOf(false) }
+    var searchActive by rememberSaveable(id) { mutableStateOf(false) }
+    var query by rememberSaveable(id) { mutableStateOf("") }
+    var searchResults by remember(id, hasDetail) { mutableStateOf<List<com.ljyh.mei.source.shared.OnlinePodcastProgram>>(emptyList()) }
+    var searching by remember(id, hasDetail) { mutableStateOf(false) }
+    var searchError by remember(id, hasDetail) { mutableStateOf<String?>(null) }
+    var pendingDownload by remember(id, hasDetail) { mutableStateOf<List<MediaMetadata>?>(null) }
+    var preparingDownload by remember(id, hasDetail) { mutableStateOf(false) }
     val downloadPath by rememberPreference(com.ljyh.mei.constants.DownloadPathKey, com.ljyh.mei.utils.DownloadManager.getDefaultDownloadPath())
     val downloadQuality by com.ljyh.mei.utils.rememberEnumPreference(com.ljyh.mei.constants.DownloadQualityKey, com.ljyh.mei.constants.DownloadQuality.EXHIGH)
     LaunchedEffect(id) { viewModel.load(id) }
@@ -416,8 +457,12 @@ fun PodcastDetailScreen(
             viewModel.loadMore()
         }
     }
-    LaunchedEffect(id, query, state.isLoading) {
+    LaunchedEffect(id, query, state.isLoading, hasDetail) {
         searchError = null
+        if (!hasDetail && !state.isLoading) {
+            searchActive = false
+            query = ""
+        }
         if (query.isBlank() || state.isLoading || detail == null) {
             searching = false
             return@LaunchedEffect
@@ -425,48 +470,35 @@ fun PodcastDetailScreen(
         searching = true
         try {
             kotlinx.coroutines.delay(200)
-            searchResults = viewModel.allPrograms(id).map { it.toMediaMetadata() }
-                .filter { it.matchesPlaylistSearch(query) }
+            searchResults = viewModel.allPrograms(id).filter { it.toMediaMetadata().matchesPlaylistSearch(query) }
         } catch (error: kotlinx.coroutines.CancellationException) {
             throw error
         } catch (error: Exception) { searchError = error.message }
         finally { searching = false }
     }
-    LaunchedEffect(id, listState, query, restoringPrograms, state.loadMoreError) {
-        if (query.isNotBlank() || restoringPrograms || state.loadMoreError != null) return@LaunchedEffect
-        snapshotFlow {
-            val layout = listState.layoutInfo
-            (layout.visibleItemsInfo.lastOrNull()?.index ?: -1) to layout.totalItemsCount
-        }.distinctUntilChanged().collect { (lastVisibleIndex, totalItemsCount) ->
-            if (totalItemsCount > 0 && lastVisibleIndex >= totalItemsCount - 1) viewModel.loadMore()
-        }
-    }
-    val tracks = if (query.isBlank()) detail?.programs.orEmpty().map { it.toMediaMetadata() } else searchResults
+    val displayedPrograms = if (query.isBlank()) detail?.programs.orEmpty() else searchResults
+    val tracks = remember(displayedPrograms) { displayedPrograms.map { it.toMediaMetadata() } }
     val count = maxOf(detail?.totalCount ?: 0, detail?.podcast?.programCount ?: 0, detail?.programs?.size ?: 0)
 
     fun download(tracks: List<MediaMetadata>, quality: com.ljyh.mei.constants.MusicQuality) {
         scope.launch {
             try {
-                val sources = tracks.map { it.id.toString() }.chunked(200).flatMap { ids ->
-                    val result = downloadViewModel.resolveSongUrls(ids, quality)
-                    if (result is com.ljyh.mei.data.network.Resource.Success) result.data.fullSourcesFor(ids.toSet()) else emptyList()
-                }.associateBy { it.id.toString() }
-                val songs = tracks.mapNotNull { track ->
-                    val source = sources[track.id.toString()] ?: return@mapNotNull null
-                    val url = source.url ?: return@mapNotNull null
+                val songs = tracks.map { track ->
+                    val resolution = viewModel.resolveDownload(track, quality)
+                    check(resolution.resource.cachePolicy != com.ljyh.mei.source.api.CachePolicy.NO_STORE)
                     com.ljyh.mei.playback.SongDownloadInfo(
-                        songId = track.id.toString(), url = url, songTitle = track.title,
-                        songArtist = track.artists.map { it.name }, songAlbum = track.album.title,
-                        songCover = track.coverUrl, duration = track.duration,
-                        fileType = source.encodeType, quality = source.level,
+                        songId = com.ljyh.mei.source.api.TrackRefCodec.storageKey(track.trackRef), url = resolution.resource.uri,
+                        songTitle = track.title, songArtist = track.artists.map { it.name }, songAlbum = track.album.title,
+                        songCover = track.coverUrl, duration = track.duration, quality = quality.text,
+                        originTrackRef = track.trackRef, resolution = resolution,
                     )
                 }
                 check(songs.isNotEmpty()) { "No downloadable programs" }
-                com.ljyh.mei.utils.DownloadManager.enqueue(
+                val queued = com.ljyh.mei.utils.DownloadManager.enqueue(
                     context = context, songs = songs, playlistName = detail?.podcast?.name.orEmpty(),
-                    playlistId = "podcast_$id", downloadPath = downloadPath,
+                    playlistId = queueId, downloadPath = downloadPath,
                 )
-                android.widget.Toast.makeText(context, context.getString(R.string.detail_download_queued, songs.size), android.widget.Toast.LENGTH_SHORT).show()
+                android.widget.Toast.makeText(context, resources.getString(R.string.detail_download_queued, queued), android.widget.Toast.LENGTH_SHORT).show()
             } catch (error: kotlinx.coroutines.CancellationException) { throw error }
             catch (_: Exception) { android.widget.Toast.makeText(context, R.string.load_failed, android.widget.Toast.LENGTH_SHORT).show() }
         }
@@ -477,7 +509,7 @@ fun PodcastDetailScreen(
         scope.launch {
             try {
                 val selected = viewModel.allPrograms(id).filter { it.mainSongId != null }.map { it.toMediaMetadata() }
-                    .filter { ids == null || it.id.toString() in ids }
+                    .filter { ids == null || it.mediaId in ids }
                 if (selected.isEmpty()) {
                     android.widget.Toast.makeText(context, R.string.load_failed, android.widget.Toast.LENGTH_SHORT).show()
                 } else if (quality == null) pendingDownload = selected else download(selected, quality)
@@ -489,7 +521,7 @@ fun PodcastDetailScreen(
     DetailSelectionToolbar(selection,
         onSelectAll = {
             viewModel.allPrograms(id).filter { it.mainSongId != null }.map { it.toMediaMetadata() }
-                .filter { it.matchesPlaylistSearch(query) }.map { it.id.toString() }.toSet()
+                .filter { it.matchesPlaylistSearch(query) }.map { it.mediaId }.toSet()
         },
         onDownload = { prepareDownload(ids = selection.ids) },
     )
@@ -507,18 +539,17 @@ fun PodcastDetailScreen(
         onDownload = { prepareDownload(it) }, onSelect = selection::start,
         onSubscribe = viewModel::toggleSubscription,
         onRefresh = { selection.finish(); refreshDetail() },
+        showSubscriptionAction = showSubscription,
     )
-    fun play(trackId: Long? = null, shuffle: Boolean = false) {
-        val playable = detail?.programs.orEmpty().filter { it.mainSongId != null }
-        val items = playable.map { it.toMediaMetadata().toMediaItem().let { song -> song.mediaId to song } }
-        if (items.isEmpty()) return
-        val index = if (shuffle) items.indices.random() else playable.indexOfFirst { it.mainSongId == trackId }.coerceAtLeast(0)
-        playerConnection?.playQueue(ListQueue("podcast_$id", detail?.podcast?.name.orEmpty(), items, index), shuffle = shuffle)
+    fun play(programId: String? = null, shuffle: Boolean? = null) {
+        val queue = viewModel.playbackQueue(id, queueId, displayedPrograms, programId, query.isNotBlank()) ?: return
+        playerConnection?.playQueue(queue, shuffle = shuffle, randomStart = programId == null)
     }
-    com.ljyh.mei.ui.screen.playlist.CommonSongListScreen(
+    com.ljyh.mei.ui.screen.playlist.SongListDetailScreen(
         useCoverBackground = true,
-        uiData = com.ljyh.mei.ui.model.UiPlaylist(
-            id = id, title = detail?.podcast?.name.orEmpty(), count = count,
+        landscapeLayout = com.ljyh.mei.ui.screen.playlist.SongListLandscapeLayout.Split,
+        uiData = com.ljyh.mei.ui.screen.playlist.SongListDetailData(
+             title = detail?.podcast?.name.orEmpty(), count = count,
             subscriberCount = detail?.podcast?.subscriberCount ?: 0,
             cover = detail?.podcast?.picUrl.orEmpty(), coverList = emptyList(),
             creatorName = detail?.podcast?.host?.nickname.orEmpty(), tracks = tracks,
@@ -527,26 +558,36 @@ fun PodcastDetailScreen(
         isLoading = (state.isLoading && detail == null) || searching || (query.isBlank() && restoringPrograms),
         hasLoadedContent = detail != null,
         listState = listState,
-        headerMetadata = listOf(stringResource(R.string.podcast_program_count, count),
-            stringResource(R.string.song_wiki_play_count, (detail?.podcast?.playCount ?: 0).toString())).joinToString(" · "),
+        headerMetadata = listOfNotNull(
+            stringResource(R.string.podcast_program_count, count),
+            if (detail?.podcast?.isPrivate == true) stringResource(R.string.private_playlist_only_me) else null,
+            detail?.podcast?.playCount?.takeUnless { isVoiceCollection }?.let { stringResource(R.string.song_wiki_play_count, formatCompactCount(it)) },
+        ).joinToString(" · "),
         onPlayAll = { play() }, onShufflePlay = { play(shuffle = true) },
         headerActionIcon = Icons.Default.Add,
         headerActionLabel = stringResource(if (detail?.podcast?.isSubscribed == true) R.string.detail_podcast_unsubscribe else R.string.podcast_subscribe),
         onHeaderAction = viewModel::toggleSubscription,
-        onTrackClick = { track, _ ->
-            if (selection.active) { if (track.id > 0) selection.toggle(track.id.toString()) }
-            else if (track.id > 0) {
-                // Search may return a program outside the pages loaded for scrolling.
-                val playable = if (query.isBlank()) detail?.programs.orEmpty().map { it.toMediaMetadata() } else tracks
-                val items = playable.filter { it.id > 0 }.map { it.toMediaItem().let { song -> song.mediaId to song } }
-                val index = items.indexOfFirst { it.first == track.id.toString() }.coerceAtLeast(0)
-                playerConnection?.playQueue(ListQueue("podcast_$id", detail?.podcast?.name.orEmpty(), items, index))
+        showHeaderAction = showSubscription,
+        onTrackClick = { track, index ->
+            if (displayedPrograms.getOrNull(index)?.mainTrackRef != null) {
+                if (selection.active) selection.toggle(track.mediaId)
+                else play(displayedPrograms[index].id)
             }
         },
-        onTrackDownload = { track, quality -> if (track.id > 0) download(listOf(track), quality) },
+        onTrackMore = { track, anchor ->
+            val index = tracks.indexOfFirst { it === track }
+            if (displayedPrograms.getOrNull(index)?.mainTrackRef != null) trackMenu = track.toSourceTrack() to anchor
+        },
+        trackMenuAnchorState = trackMenuAnchor,
+        overlayContent = {
+            com.ljyh.mei.ui.screen.source.SourceTrackActions(
+                trackMenu, { trackMenu = null }, sourceViewModel, menuAnchorState = trackMenuAnchor,
+            )
+        },
         detailMenu = menu, detailMenuTitle = stringResource(R.string.detail_podcast_menu),
         selectionMode = selection.active, selectedTrackIds = selection.ids, onSelectionDone = selection::finish,
         playlistSearchQuery = query, isPlaylistSearchActive = searchActive,
+        detailSearchLabel = stringResource(R.string.detail_podcast_search),
         onPlaylistSearchQueryChange = { query = it },
         onPlaylistSearchActiveChange = { searchActive = it; if (!it) query = "" },
         onBack = { navController.navigateUp() },
@@ -554,14 +595,17 @@ fun PodcastDetailScreen(
             (searchError ?: state.error)?.let { error ->
                 item(key = "podcast-detail-error") { InlineErrorState(error, ::refreshDetail) }
             }
-            if (query.isBlank() && (detail?.hasMore == true || state.isLoadingMore || state.loadMoreError != null)) {
+            if (query.isBlank() && !restoringPrograms && (detail?.hasMore == true || state.isLoadingMore || state.loadMoreError != null)) {
                 item(key = "podcast-program-pagination") {
+                    if (detail?.hasMore == true && !state.isLoading && !state.isLoadingMore && state.loadMoreError == null) {
+                        AutomaticPagination(id to detail.nextOffset, viewModel::loadMore)
+                    }
                     PodcastPaginationFooter(state.loadMoreError, viewModel::loadMore)
                 }
             }
         },
     )
-    rememberAlertContent(pendingDownload)?.let { selected ->
+    (if (hasDetail) rememberAlertContent(pendingDownload) else null)?.let { selected ->
         com.ljyh.mei.ui.component.DownloadConfirmDialog(
             visible = pendingDownload != null,
             currentQuality = downloadQuality, downloadPath = downloadPath,
@@ -576,7 +620,7 @@ fun PodcastDetailScreen(
 @Composable
 private fun InlineLoadingState() {
     Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
-        CircularProgressIndicator()
+        MeiloXProgressIndicator()
     }
 }
 
@@ -598,7 +642,7 @@ private fun InlineErrorState(message: String?, retry: () -> Unit) {
 @Composable
 private fun PodcastSubscriptionsEmptyState(
     title: String,
-    description: String,
+    description: String? = null,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
 ) {
@@ -613,12 +657,14 @@ private fun PodcastSubscriptionsEmptyState(
             color = LocalGlassColors.current.content,
             modifier = Modifier.padding(top = 12.dp),
         )
-        Text(
-            description,
-            style = IosTypography.subheadline,
-            color = LocalGlassColors.current.secondaryContent,
-            modifier = Modifier.padding(top = 5.dp),
-        )
+        if (description != null) {
+            Text(
+                description,
+                style = IosTypography.subheadline,
+                color = LocalGlassColors.current.secondaryContent,
+                modifier = Modifier.padding(top = 5.dp),
+            )
+        }
         if (actionLabel != null && onAction != null) {
             GlasmioButton(onClick = onAction, modifier = Modifier.padding(top = 16.dp)) {
                 Text(actionLabel)
@@ -627,11 +673,32 @@ private fun PodcastSubscriptionsEmptyState(
     }
 }
 
+internal val PodcastUiState.hasCreatedPodcastFooter: Boolean
+    get() = isCreatedPodcastsLoading && (subscriptionsLoaded || subscriptionsError != null) ||
+        isLoadingMoreCreatedPodcasts || hasMoreCreatedPodcasts ||
+        createdPodcastsError != null || createdPodcastsLoadMoreError != null
+
+@Composable
+internal fun CreatedPodcastFooter(state: PodcastUiState, viewModel: PodcastViewModel) {
+    if (state.isCreatedPodcastsLoading && state.createdPodcasts.isEmpty()) {
+        InlineLoadingState()
+    } else {
+        PodcastPaginationFooter(
+            failureMessage = if (state.createdPodcastsError != null || state.createdPodcastsLoadMoreError != null) {
+                stringResource(R.string.load_failed)
+            } else null,
+            onLoadMore = if (state.createdPodcastsError != null) viewModel::retryCreatedPodcasts else viewModel::loadMoreCreatedPodcasts,
+            canLoadMore = state.hasMoreCreatedPodcasts && !state.isCreatedPodcastsLoading && !state.isLoadingMoreCreatedPodcasts,
+        )
+    }
+}
+
 @Composable
 fun PodcastPaginationFooter(
     failureMessage: String?,
     onLoadMore: () -> Unit,
     modifier: Modifier = Modifier,
+    canLoadMore: Boolean = false,
 ) {
     Column(
         modifier.fillMaxWidth().padding(vertical = 18.dp),
@@ -645,9 +712,11 @@ fun PodcastPaginationFooter(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             GlasmioButton(onClick = onLoadMore) { Text(stringResource(R.string.retry)) }
+        } else if (canLoadMore) {
+            GlasmioButton(onClick = onLoadMore) { Text(stringResource(R.string.podcast_load_more)) }
         } else {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                MeiloXProgressIndicator(size = 18.dp)
                 Spacer(Modifier.width(9.dp))
                 Text(
                     stringResource(R.string.podcast_loading_more),

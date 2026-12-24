@@ -1,6 +1,11 @@
 package com.ljyh.mei.playback
 
+import androidx.media3.common.C
+import com.hchen.superlyricapi.Publisher
+import com.hchen.superlyricapi.model.Lyric
 import com.ljyh.mei.data.model.MediaMetadata
+import com.ljyh.mei.data.model.mediaId
+import com.ljyh.mei.source.api.TrackRef
 import com.ljyh.mei.ui.model.LyricData
 import com.ljyh.mei.ui.model.LyricSource
 import com.ljyh.mei.utils.lyric.YRCParser
@@ -9,6 +14,9 @@ import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeAlignment
 import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeLine
 import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeSyllable
 import com.mocharealm.accompanist.lyrics.core.model.synced.SyncedLine
+import io.github.proify.lyricon.lyric.model.LyricWord
+import io.github.proify.lyricon.lyric.model.RichLyricLine
+import io.github.proify.lyricon.lyric.model.Song
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -45,6 +53,30 @@ class SystemLyricTimelineTest {
     }
 
     @Test
+    fun lineLrcUsesPlaybackIdentityAndOriginalTimedTextAcrossSources() {
+        val track = metadata().copy(id = 0, trackRef = TrackRef("fixture", "track:48"))
+        val data = LyricData(
+            source = LyricSource.NetEaseCloudMusic,
+            lyricLine = SyncedLyrics(lines = listOf(
+                SyncedLine("Outro", null, 61_007, 63_000),
+                SyncedLine("First\nline", "Translation", 0, 1_000),
+                SyncedLine("Second", null, 1_230, 2_000),
+                SyncedLine("  ", null, 2_000, 2_500),
+                SyncedLine("Third", null, 3_001, 4_000),
+                SyncedLine("Fourth", null, 4_100, 5_000),
+            )),
+        )
+        val song = track.toSystemLyricSong(data)
+        assertEquals(track.mediaId, song.id)
+        assertEquals(
+            "[00:00.000]First line\n[00:01.230]Second\n[00:03.001]Third\n[00:04.100]Fourth\n[01:01.007]Outro\n",
+            song.toLineLrc(),
+        )
+        assertEquals("", track.toSystemLyricSong(null).toLineLrc())
+        assertEquals("", track.toSystemLyricSong(data.copy(isPureMusic = true)).toLineLrc())
+    }
+
+    @Test
     fun aKaraokeLineCrossingZeroKeepsItsRemainingInterval() {
         val data = LyricData(
             isVerbatim = true,
@@ -68,6 +100,7 @@ class SystemLyricTimelineTest {
         val line = metadata().toSystemLyricSong(data).lyrics.orEmpty().single()
 
         assertEquals("First line", line.text)
+        assertEquals("[00:00.000]First line\n", metadata().toSystemLyricSong(data).toLineLrc())
         assertEquals(0L, line.begin)
         assertEquals(600L, line.end)
         assertEquals(600L, line.duration)
@@ -118,6 +151,83 @@ class SystemLyricTimelineTest {
         )
 
         placeholders.forEach { assertTrue(metadata().toSystemLyricSong(it).lyrics.orEmpty().isEmpty()) }
+    }
+
+    @Test
+    fun superLyricUsesPlaybackDurationAndKeepsBackingVocalsIndependentOfTranslation() {
+        val song = Song(id = "48", name = "Example", duration = 180_000L, lyrics = listOf(
+            RichLyricLine(text = "Lead", begin = 0L, end = 1_000L, translation = "Translation", secondary = "Backing"),
+            RichLyricLine(text = "Lead", begin = 1_000L, end = 2_000L, secondary = "Backing", roma = "Roma"),
+        ))
+
+        val full = requireNotNull(song.toSuperLyric(null, translation = true, roma = true, playbackDuration = 183_000L))
+        assertEquals(183_000L, full.duration)
+        assertEquals("Translation", full.lines.first().translation)
+        assertEquals(listOf("Backing", "Roma"), full.lines.map { it.phonetic })
+
+        val plain = requireNotNull(song.toSuperLyric(null, translation = false, roma = false, playbackDuration = C.TIME_UNSET))
+        assertEquals(0L, plain.duration)
+        assertEquals(listOf(null, null), plain.lines.map { it.translation })
+        assertEquals(listOf("Backing", "Backing"), plain.lines.map { it.phonetic })
+    }
+
+    @Test
+    fun legacyPacketsFollowTheClockThroughGapsSeeksAndTheOutro() {
+        val song = Song(id = "48", name = "Example", lyrics = listOf(
+            RichLyricLine(text = "First", begin = 100L, end = 500L, secondary = "Backing"),
+            RichLyricLine(text = "Second", begin = 1_000L, end = 2_000L, translation = "Translation",
+                words = listOf(LyricWord(text = "Second", begin = 1_000L, end = 2_000L))),
+        ))
+        val lyric = requireNotNull(song.toSuperLyric(null, translation = true, roma = true, playbackDuration = 5_000L))
+
+        assertNull(lyric.legacyLineAt(0))
+        assertEquals("First", lyric.legacyLineAt(750)?.lyric?.text)
+        val second = requireNotNull(lyric.legacyLineAt(1_250))
+        assertEquals("Second", second.lyric?.text)
+        assertEquals("Translation", second.translation?.text)
+        assertEquals(1_000L, second.lyric?.words?.single()?.startTime)
+        assertEquals(1, second.currentLyricIndex)
+        assertEquals(1_250L, second.position)
+        assertEquals("Second", lyric.legacyLineAt(3_200)?.lyric?.text)
+        assertEquals("Backing", lyric.legacyLineAt(150)?.secondary?.text)
+    }
+
+    @Test
+    fun fullPublicationRetriesRejectionsAndRepublishesTheSameSongAfterStop() {
+        val song = Song(id = "48", name = "Example", lyrics = listOf(
+            RichLyricLine(text = "Line", begin = 0L, end = 1_000L,
+                words = listOf(LyricWord(text = "Line", begin = 0L, end = 1_000L))),
+        ))
+        val lyric = requireNotNull(song.toSuperLyric(null, translation = true, roma = true, playbackDuration = 1_000L))
+        val packets = mutableListOf<Lyric>()
+        var clears = 0
+        val publisher = object : Publisher {
+            override fun publish(lyric: Lyric): Publisher.PublishResult {
+                packets += lyric
+                return when (packets.size) {
+                    1 -> Publisher.PublishResult.SERVICE_UNAVAILABLE
+                    2 -> Publisher.PublishResult.PAYLOAD_TOO_LARGE
+                    else -> Publisher.PublishResult.OK
+                }
+            }
+            override fun clear() { clears++ }
+        }
+        val publication = SuperLyricTimelinePublication()
+        publication.publish(publisher, lyric)
+        publication.publish(publisher, lyric)
+        publication.publish(publisher, lyric)
+        assertEquals(3, packets.size)
+        assertNull(packets.last().lines.single().words)
+        publication.clear(publisher)
+        publication.clear(publisher)
+        assertEquals(1, clears)
+        publication.publish(publisher, lyric)
+        assertEquals(4, packets.size)
+        assertEquals(lyric, packets.last())
+        publication.disconnected()
+        publication.publish(publisher, lyric)
+        assertEquals(5, packets.size)
+        assertEquals(1, clears)
     }
 
     private fun metadata(duration: Long = 199_090) = MediaMetadata(

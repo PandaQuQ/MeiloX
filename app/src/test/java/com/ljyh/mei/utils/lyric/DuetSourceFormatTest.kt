@@ -45,15 +45,24 @@ class DuetSourceFormatTest {
 
     @Test
     fun neteaseVerbatimLyricsRetainYrcParserAndSourcePriority() {
-        val result = detector.mergeWithDuet(netease(yrc), qq(qrc))
+        val netease = netease(yrc)
+        val source = netease.copy(lyric = netease.lyric.copy(
+            tlyric = Lyric.Tlyric("[00:01.00]Line translation", 1),
+            ytlrc = Lyric.Tlyric("[00:03.00]Word translation", 1),
+        ))
 
-        assertNotNull(result)
-        assertEquals(LyricSource.NetEaseCloudMusic, result!!.source)
-        assertTrue(result.isVerbatim)
-        assertEquals(listOf("First verse", "Second verse"), result.lyricLine.lines.map {
-            (it as KaraokeLine).syllables.joinToString("") { syllable -> syllable.content }
-        })
-        assertEquals(listOf(1000, 3000), result.lyricLine.lines.map { it.start })
+        val results = listOf(detector.mergeWithDuet(source, qq(qrc)), detector.singleDuet(source))
+        for (result in results) {
+            assertNotNull(result)
+            assertEquals(LyricSource.NetEaseCloudMusic, result!!.source)
+            assertTrue(result.isVerbatim)
+            val lines = result.lyricLine.lines.filterIsInstance<KaraokeLine>()
+            assertEquals(listOf("First verse", "Second verse"), lines.map {
+                it.syllables.joinToString("") { syllable -> syllable.content }
+            })
+            assertEquals(listOf(1000, 3000), lines.map { it.start })
+            assertEquals(listOf(null, "Word translation"), lines.map { it.translation })
+        }
     }
 
     @Test

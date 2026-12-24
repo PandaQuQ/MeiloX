@@ -19,20 +19,21 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.res.ResourcesCompat
 import com.kyant.capsule.ContinuousRoundedRectangle
-import com.ljyh.mei.R
 import com.ljyh.mei.constants.DefaultInterfaceLetterSpacing
 import com.ljyh.mei.constants.InterfaceLetterSpacingKey
 import com.ljyh.mei.constants.MaxInterfaceLetterSpacing
 import com.ljyh.mei.utils.color.ColorExtractionUtils
 import com.ljyh.mei.utils.rememberPreference
+import com.ljyh.mei.ui.component.shimmer.LocalShimmerProgress
+import com.ljyh.mei.ui.component.shimmer.rememberShimmerProgress
 import io.github.neoruaa.glasmio.core.GlasmioShapes
 import io.github.neoruaa.glasmio.core.GlasmioTheme
 import io.github.neoruaa.glasmio.core.LocalGlassAppearance
 import io.github.neoruaa.glasmio.core.LocalGlassColors
 import io.github.neoruaa.glasmio.core.LocalGlassContentColor
 import io.github.neoruaa.glasmio.core.LocalGlassDimensions
+import io.github.neoruaa.glasmio.core.defaultGlassColors
 import io.github.neoruaa.glasmio.core.LocalGroupedListIconColor
 import io.github.neoruaa.glasmio.icons.GlasmioIconProvider
 import io.github.neoruaa.glasmio.scaffold.LocalPageOverscrollFactory
@@ -51,6 +52,12 @@ private val AppShapes = GlasmioShapes(
     extraLarge = ContinuousRoundedRectangle(32.dp)
 )
 
+
+private val DefaultMusicIconTint: @Composable () -> Color = {
+    LocalGroupedListIconColor.current
+        ?: LocalGlassContentColor.current
+        ?: LocalGlassColors.current.content
+}
 
 @Composable
 fun MusicTheme(
@@ -72,48 +79,53 @@ fun MusicTheme(
         if (dynamicAccent) ColorExtractionUtils.themeAccentColor(animatedSeed, isDark) else animatedSeed
     }
     val onAccent = if (dynamicAccent) ColorExtractionUtils.accentContentColor(accent) else Color.White
-    val colorScheme = if (isDark) {
-        darkColorScheme(
-            primary = accent,
-            onPrimary = onAccent,
-            primaryContainer = accent.copy(alpha = 0.26f),
-            background = Color.Black,
-            onBackground = Color.White,
-            surface = Color.Black,
-            onSurface = Color.White,
-            surfaceVariant = Color(0xFF1C1C1E),
-            onSurfaceVariant = Color(0xB2EBEBF5),
-            surfaceDim = Color.Black,
-            surfaceBright = Color(0xFF2C2C2E),
-            surfaceContainerLowest = Color.Black,
-            surfaceContainerLow = Color(0xFF1C1C1E),
-            surfaceContainer = Color(0xFF1C1C1E),
-            surfaceContainerHigh = Color(0xFF2C2C2E),
-            surfaceContainerHighest = Color(0xFF3A3A3C),
-            outline = Color(0xFF8E8E93),
-            outlineVariant = Color(0x2BFFFFFF),
-            error = Color(0xFFFF4245),
-        )
-    } else {
-        val groupedBackground = Color(0xFFF2F2F7)
-        lightColorScheme(
-            primary = accent,
-            onPrimary = onAccent,
-            primaryContainer = accent.copy(alpha = 0.16f),
-            background = groupedBackground,
-            onBackground = Color.Black,
-            surface = Color.White,
-            onSurface = Color.Black,
-            surfaceVariant = Color(0xFFF2F2F7),
-            onSurfaceVariant = Color(0x993C3C43),
-            outlineVariant = Color(0xFFE6E6E6),
-            error = Color(0xFFFF383C),
-        )
+    // Material3's ColorScheme uses reference equality and LocalColorScheme is staticCompositionLocalOf;
+    // allocating a fresh scheme on recomposition invalidates the entire app subtree.
+    val colorScheme = remember(isDark, accent, onAccent) {
+        if (isDark) {
+            darkColorScheme(
+                primary = accent,
+                onPrimary = onAccent,
+                primaryContainer = accent.copy(alpha = 0.26f),
+                background = Color.Black,
+                onBackground = Color.White,
+                surface = Color.Black,
+                onSurface = Color.White,
+                surfaceVariant = Color(0xFF1C1C1E),
+                onSurfaceVariant = Color(0xB2EBEBF5),
+                surfaceDim = Color.Black,
+                surfaceBright = Color(0xFF2C2C2E),
+                surfaceContainerLowest = Color.Black,
+                surfaceContainerLow = Color(0xFF1C1C1E),
+                surfaceContainer = Color(0xFF1C1C1E),
+                surfaceContainerHigh = Color(0xFF2C2C2E),
+                surfaceContainerHighest = Color(0xFF3A3A3C),
+                outline = Color(0xFF8E8E93),
+                outlineVariant = Color(0x2BFFFFFF),
+                error = Color(0xFFFF4245),
+            )
+        } else {
+            val groupedBackground = defaultGlassColors(isDark = false).groupedBackground
+            lightColorScheme(
+                primary = accent,
+                onPrimary = onAccent,
+                primaryContainer = accent.copy(alpha = 0.16f),
+                background = groupedBackground,
+                onBackground = Color.Black,
+                surface = Color.White,
+                onSurface = Color.Black,
+                surfaceVariant = groupedBackground,
+                onSurfaceVariant = Color(0x993C3C43),
+                outlineVariant = Color(0xFFE6E6E6),
+                error = Color(0xFFFF383C),
+            )
+        }
     }
     val context = LocalContext.current
     val symbolTypeface = remember(context) {
-        ResourcesCompat.getFont(context.applicationContext, R.font.sf_pro)
+        sfProSymbolTypeface(context)
     }
+    val shimmerProgress = LocalShimmerProgress.current ?: rememberShimmerProgress()
     GlasmioTheme(
         isDark = isDark,
         colorScheme = colorScheme,
@@ -121,19 +133,17 @@ fun MusicTheme(
         appearance = LocalGlassAppearance.current,
         dimensions = LocalGlassDimensions.current,
         shapes = AppShapes,
+        letterSpacing = letterSpacing,
     ) {
         GlasmioIconProvider(
             symbolTypeface = symbolTypeface,
-            defaultTint = {
-                LocalGroupedListIconColor.current
-                    ?: LocalGlassContentColor.current
-                    ?: LocalGlassColors.current.content
-            },
+            defaultTint = DefaultMusicIconTint,
         ) {
             CompositionLocalProvider(
                 LocalOverscrollFactory provides (LocalPageOverscrollFactory.current ?: MiuixOverscrollFactory),
                 LocalDynamicAccent provides dynamicAccent,
                 LocalInterfaceLetterSpacing provides letterSpacing,
+                LocalShimmerProgress provides shimmerProgress,
                 LocalContentColor provides colorScheme.onBackground,
                 LocalTextStyle provides typography.bodyLarge,
                 content = content,

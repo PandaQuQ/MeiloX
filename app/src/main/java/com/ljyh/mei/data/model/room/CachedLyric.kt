@@ -1,5 +1,6 @@
 package com.ljyh.mei.data.model.room
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
@@ -12,5 +13,6 @@ data class CachedLyric(
     val isPureMusic: Boolean,
     val sourceName: String,
     val parserType: String,
-    val updatedAt: Long
+    val updatedAt: Long,
+    @ColumnInfo(defaultValue = "NULL") val qqSongId: String? = null,
 )

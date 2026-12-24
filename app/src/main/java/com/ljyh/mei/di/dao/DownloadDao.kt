@@ -38,7 +38,7 @@ interface DownloadDao {
         """
         SELECT song.* FROM song
         INNER JOIN download_task ON song.id = download_task.songId
-        WHERE download_task.status = 'COMPLETED' AND song.path IS NOT NULL AND song.path != ''
+        WHERE (download_task.status = 'COMPLETED' OR song.sourceType = 'DOWNLOAD') AND song.path IS NOT NULL AND song.path != ''
         """,
     )
     fun getPlayableSongs(): Flow<List<Song>>
@@ -60,6 +60,9 @@ interface DownloadDao {
 
     @Query("UPDATE download_task SET status = :status, progress = :progress, updatedAt = :time WHERE songId = :songId AND requestId = :requestId AND status IN ('PENDING', 'DOWNLOADING')")
     suspend fun updateOwnedProgress(songId: String, requestId: String, status: DownloadStatus, progress: Int, time: Long): Int
+
+    @Query("UPDATE download_task SET status = 'PAUSED', updatedAt = :time WHERE songId = :songId AND requestId = :requestId AND status IN ('PENDING', 'DOWNLOADING')")
+    suspend fun pauseActive(songId: String, requestId: String, time: Long = System.currentTimeMillis()): Int
 
     @Query("UPDATE download_task SET url = :url, fileName = :fileName, fileType = :fileType WHERE songId = :songId")
     suspend fun updateFileInfo(songId: String, url: String, fileName: String, fileType: String)

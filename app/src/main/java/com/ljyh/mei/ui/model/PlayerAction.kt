@@ -2,6 +2,8 @@ package com.ljyh.mei.ui.model
 
 import androidx.annotation.StringRes
 import com.ljyh.mei.R
+import com.ljyh.mei.data.model.MediaMetadata
+import com.ljyh.mei.source.api.MusicProvider
 
 enum class PlayerAction(
     val id: String,
@@ -14,6 +16,7 @@ enum class PlayerAction(
     SLEEP_TIMER("sleep", R.string.more_action_sleep_timer, "moon"),
     ADD_TO_PLAYLIST("add", R.string.more_action_add_playlist, "text.badge.plus"),
     DOWNLOAD("download", R.string.more_action_download, "arrow.down.circle"),
+    COMMENT("comment", R.string.more_action_comments, "bubble.left.and.bubble.right"),
     MORE("more", R.string.more_actions_title, "ellipsis"),
     ;
 
@@ -27,4 +30,10 @@ enum class PlayerAction(
 
         val defaultActions = listOf(LYRICS, PLAY_MODE, QUEUE)
     }
+}
+
+internal fun PlayerAction.availableFor(metadata: MediaMetadata?, owner: MusicProvider? = null): Boolean = when (this) {
+    PlayerAction.ADD_TO_PLAYLIST -> MoreAction.ADD_TO_PLAYLIST.availableFor(metadata, owner)
+    PlayerAction.COMMENT -> MoreAction.COMMENT.availableFor(metadata, owner)
+    else -> true
 }

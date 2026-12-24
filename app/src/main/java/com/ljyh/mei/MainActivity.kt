@@ -1,5 +1,6 @@
 package com.ljyh.mei
 
+import io.github.neoruaa.glasmio.glass.render.isRuntimeShaderSupported
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.union
 
@@ -9,9 +10,9 @@ import android.content.Context
 import android.content.res.Configuration
 import android.content.Intent
 import android.content.ServiceConnection
-import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.net.Uri
 import android.util.Log
@@ -20,9 +21,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.annotation.RequiresApi
+import androidx.activity.viewModels
+import io.github.neoruaa.glasmio.glass.render.configureGlassDynamicRange
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.Spring
@@ -31,10 +35,16 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -43,12 +53,13 @@ import androidx.compose.foundation.layout.add
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -61,46 +72,67 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.runtime.State
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.util.fastAny
 import androidx.compose.ui.util.fastForEach
 import androidx.compose.ui.zIndex
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.Preferences
+import androidx.core.graphics.Insets
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsAnimationCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -116,17 +148,51 @@ import androidx.navigation3.scene.SinglePaneSceneStrategy
 import androidx.navigation3.scene.rememberNavigationEventState
 import androidx.navigation3.scene.rememberSceneState
 import androidx.navigationevent.compose.NavigationBackHandler
-import androidx.navigation3.ui.NavDisplay
+import io.github.neoruaa.glasmio.scaffold.navigation.GlasmioNavDisplay
+import io.github.neoruaa.glasmio.scaffold.navigation.IosNavigationTransitionEffects
+import io.github.neoruaa.glasmio.scaffold.navigation.GlasmioNavHeaderMotion
+import io.github.neoruaa.glasmio.scaffold.GlasmioAdaptiveNavigationScaffold
+import io.github.neoruaa.glasmio.scaffold.GlasmioNavigationLayout
+import io.github.neoruaa.glasmio.scaffold.glasmioAdaptiveContent
+import io.github.neoruaa.glasmio.scaffold.glasmioHorizontalContentPadding
+import io.github.neoruaa.glasmio.scaffold.rememberGlasmioAdaptiveNavigationState
+import io.github.neoruaa.glasmio.scaffold.GlasmioNavigationOperation
+import io.github.neoruaa.glasmio.scaffold.GlasmioNavigationPhase
+import com.ljyh.mei.ui.navigation.MeiloXPageHeaders
+import com.ljyh.mei.ui.navigation.MeiloXVerticalScrollBar
+import com.ljyh.mei.ui.navigation.MeiloXPageEntry
+import com.ljyh.mei.ui.navigation.MeiloXNavigationScaffold
+import com.ljyh.mei.ui.navigation.MeiloXBottomNavigationBar
+import com.ljyh.mei.ui.navigation.MeiloXSearchToolbar
+import com.ljyh.mei.ui.navigation.horizontalBottomBarDimensions
+import com.ljyh.mei.ui.navigation.searchToolbarSurfaceHeight
+import com.ljyh.mei.ui.navigation.rememberMeiloXNavigationScrollState
+import com.ljyh.mei.ui.navigation.bottomChromeReservation
+import com.ljyh.mei.ui.navigation.allowsBottomNavigation
+import com.ljyh.mei.ui.navigation.navigationRoute
+import com.ljyh.mei.ui.component.sheet.playerSheetSpring
+import com.ljyh.mei.ui.navigation.navigationTab
+import com.ljyh.mei.ui.navigation.usesTabMotion
+import com.ljyh.mei.ui.component.sheet.LocalMiniPlayerChromeMotion
+import com.ljyh.mei.ui.component.sheet.LocalMiniPlayerSearchBounds
+import com.ljyh.mei.ui.component.sheet.LocalMiniPlayerVerticalOffset
+import com.ljyh.mei.ui.component.sheet.LocalMiniPlayerChromeHint
+import com.ljyh.mei.ui.component.sheet.MiniPlayerChromeHint
+import com.ljyh.mei.ui.component.sheet.MiniPlayerChromeMotion
+import com.ljyh.mei.ui.component.sheet.MiniPlayerAccessoryLayout
+import com.ljyh.mei.ui.component.sheet.LocalMiniPlayerAccessoryLayout
+import com.ljyh.mei.ui.component.sheet.rememberMiniPlayerChromeMotion
+import io.github.neoruaa.glasmio.scaffold.glasmioNavigationScrollHint
 import androidx.navigation3.ui.NavDisplayTransitionEffects
-import androidx.navigation3.ui.defaultPopTransitionSpec
-import androidx.navigation3.ui.defaultPredictivePopTransitionSpec
-import androidx.navigation3.ui.defaultTransitionSpec
+import io.github.neoruaa.glasmio.scaffold.navigation.iosPopTransitionSpec
+import io.github.neoruaa.glasmio.scaffold.navigation.iosPredictivePopTransitionSpec
+import io.github.neoruaa.glasmio.scaffold.navigation.iosTransitionSpec
 import com.ljyh.mei.constants.AppBarHeight
 import com.ljyh.mei.constants.AppAppearance
 import com.ljyh.mei.constants.AppAppearanceKey
-import com.ljyh.mei.constants.BetaUpdatesEnabledKey
 import com.ljyh.mei.constants.DeviceIdKey
-import com.ljyh.mei.constants.DynamicThemeKey
+import com.ljyh.mei.constants.ThemeColorMode
+import com.ljyh.mei.constants.ThemeColorModeKey
 import com.ljyh.mei.constants.AccentColorKey
 import com.ljyh.mei.constants.DefaultAccentColorArgb
 import com.ljyh.mei.constants.PodcastsEnabledKey
@@ -141,44 +207,69 @@ import com.ljyh.mei.constants.CloudMusicTabEnabledKey
 import com.ljyh.mei.constants.ListeningHistoryTabEnabledKey
 import com.ljyh.mei.constants.NavigationTabOrderKey
 import com.ljyh.mei.constants.KeepBottomBarExpandedKey
+import com.ljyh.mei.constants.MergeNavigationSearchKey
+import com.ljyh.mei.constants.HorizontalSafeAreaEnabledKey
 import com.ljyh.mei.constants.BottomFloatingContentExtraSpacingKey
 import com.ljyh.mei.constants.BottomBarHorizontalPadding
+import com.ljyh.mei.constants.MiniPlayerInlineVerticalTravel
 import com.ljyh.mei.constants.DefaultBottomFloatingContentExtraSpacing
 import com.ljyh.mei.constants.MaxBottomFloatingContentExtraSpacing
+import com.ljyh.mei.constants.GlassDiffusionKey
+import io.github.neoruaa.glasmio.core.DefaultGlassDiffusion
+import com.ljyh.mei.constants.GlassHdrEffectsKey
+import com.ljyh.mei.constants.LegacyApiCompatibilityNoticeShownKey
 import com.ljyh.mei.constants.LiquidGlassEnabledKey
 import com.ljyh.mei.constants.PredictiveBackAnimationEnabledKey
 import com.ljyh.mei.constants.ReduceTransparencyKey
 import com.ljyh.mei.constants.LastSelectedTabKey
+import com.ljyh.mei.constants.PlaybackSnapshotKey
 import com.ljyh.mei.constants.PlayerKeepScreenOnKey
 import com.ljyh.mei.constants.RecognizeClipboardLinksKey
+import com.ljyh.mei.constants.LandscapeMiniPlayerHeight
+import com.ljyh.mei.ui.component.utils.rememberDeviceInfo
+import androidx.compose.foundation.layout.widthIn
 import com.ljyh.mei.constants.MiniPlayerHeight
-import com.ljyh.mei.constants.NavigationBarHeight
 import com.ljyh.mei.constants.NavigationBarSurfaceHeight
 import com.ljyh.mei.constants.NavigationBarBottomMargin
 import com.ljyh.mei.data.model.UserData
 import com.ljyh.mei.data.model.api.GetSongDetails
-import com.ljyh.mei.data.model.melox.NeteaseMusicLink
-import com.ljyh.mei.data.model.melox.NeteaseMusicLinkParser
+import com.ljyh.mei.data.model.toMediaMetadata
 import com.ljyh.mei.data.model.toMediaItem
-import com.ljyh.mei.data.network.api.ApiService
 import com.ljyh.mei.di.AppDatabase
 import com.ljyh.mei.di.repository.ColorRepository
 import com.ljyh.mei.playback.MusicService
 import com.ljyh.mei.playback.PlayerConnection
 import com.ljyh.mei.playback.queue.ListQueue
+import com.ljyh.mei.data.model.metadata
+import com.ljyh.mei.recognition.RecognitionSource
+import com.ljyh.mei.recognition.SongRecognitionSession
+import com.ljyh.mei.source.api.SourceLinkTarget
+import com.ljyh.mei.source.api.TrackRef
+import com.ljyh.mei.source.core.ExternalMusicLinks
+import com.ljyh.mei.source.core.OwnedSourceLink
 import com.ljyh.mei.ui.component.ClipboardLinkPrompt
+import com.ljyh.mei.ui.component.CopyNamePopoverHost
+import com.ljyh.mei.ui.component.item.LocalTrackAlternateVersionPicker
+import com.ljyh.mei.ui.component.item.TrackAlternateVersionSheet
+import com.ljyh.mei.ui.component.item.rememberTrackAlternateVersionPicker
 import com.ljyh.mei.ui.component.IconButton
+import com.ljyh.mei.ui.component.LocalPopUpButtonPageBackdrop
+import com.ljyh.mei.ui.component.SourcePluginUpdateAlert
 import com.ljyh.mei.ui.component.VersionUpdateAlert
+import com.ljyh.mei.ui.screen.about.StartupUpdate
+import com.ljyh.mei.ui.screen.setting.LocalUpdateGlassDiffusion
+import com.ljyh.mei.ui.screen.about.StartupUpdateViewModel
 import com.ljyh.mei.ui.component.player.BottomSheetPlayer
-import com.ljyh.mei.ui.component.player.FloatingLyricsPipBackdrop
 import com.ljyh.mei.ui.component.player.FloatingLyricsPipScreen
+import com.ljyh.mei.ui.component.player.LocalPlayerLyricsRequest
 import com.ljyh.mei.ui.component.player.floatingLyricsPipParams
 import com.ljyh.mei.playback.ENABLE_FLOATING_LYRICS
 import com.ljyh.mei.playback.DISABLE_FLOATING_LYRICS
 import androidx.lifecycle.Lifecycle
+import io.github.neoruaa.glasmio.scaffold.collapsedAnchor
 import io.github.neoruaa.glasmio.scaffold.rememberGlasmioBottomSheetState
-import com.ljyh.mei.ui.component.sheet.rememberMiniPlayerCompactProgress
 import io.github.neoruaa.glasmio.scaffold.GlasmioBottomSheetState
+import com.ljyh.mei.playback.hasSavedPlaybackQueue
 import com.ljyh.mei.ui.component.sheet.syncPlaybackVisibility
 import io.github.neoruaa.glasmio.scaffold.rememberGlasmioAppBarScrollBehavior
 import io.github.neoruaa.glasmio.scaffold.resetHeightOffset
@@ -193,10 +284,21 @@ import com.ljyh.mei.ui.local.LocalUserData
 import io.github.neoruaa.glasmio.ui.GlasmioNavigationBar
 import io.github.neoruaa.glasmio.glass.BottomNavigationContact
 import io.github.neoruaa.glasmio.glass.LocalBottomControlContact
+import io.github.neoruaa.glasmio.ui.GlasmioAlertButtonSpec
+import io.github.neoruaa.glasmio.ui.GlasmioAlertDialog
 import io.github.neoruaa.glasmio.ui.GlasmioIconButton
 import io.github.neoruaa.glasmio.ui.GlasmioTabItem
+import io.github.neoruaa.glasmio.ui.GlasmioTabBar
+import io.github.neoruaa.glasmio.ui.GlasmioTabBarDefaults
+import io.github.neoruaa.glasmio.ui.GlasmioSidebarToolbar
+import io.github.neoruaa.glasmio.ui.GlasmioSidebarRow
+import io.github.neoruaa.glasmio.ui.GlasmioSidebarSectionHeader
+import io.github.neoruaa.glasmio.ui.GlasmioSidebarToggleIcon
+import io.github.neoruaa.glasmio.ui.GlasmioSidebarSearchField
+import com.ljyh.mei.ui.navigation.LibraryPage
+import io.github.neoruaa.glasmio.core.IosPageHorizontalPadding
+import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.glass.GlassSurfaceStyle
-import io.github.neoruaa.glasmio.ui.GlasmioSearchToolbar
 import io.github.neoruaa.glasmio.ui.GlasmioTextSelectionHost
 import io.github.neoruaa.glasmio.ui.GlasmioTextSelectionLabels
 import io.github.neoruaa.glasmio.ui.CompactBottomControlIconSize
@@ -204,17 +306,25 @@ import io.github.neoruaa.glasmio.glass.LocalGlassBackdrop
 import io.github.neoruaa.glasmio.core.LocalGlassColors
 import io.github.neoruaa.glasmio.core.GlassAppearance
 import io.github.neoruaa.glasmio.core.LocalGlassAppearance
+import io.github.neoruaa.glasmio.core.LocalGlasmioHorizontalSafeAreaEnabled
 import io.github.neoruaa.glasmio.glass.LocalBlurBackdrop
 import io.github.neoruaa.glasmio.core.defaultGlassColors
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.icons.SfSymbol
 import io.github.neoruaa.glasmio.glass.rememberSharedGlassBackdrop
-import io.github.neoruaa.glasmio.glass.trackBackdropPosition
 import com.ljyh.mei.ui.screen.Index
 import com.ljyh.mei.ui.screen.Screen
 import com.ljyh.mei.ui.screen.account.NeteaseLegacyWebSessionNotice
 import com.ljyh.mei.ui.screen.navigationEntry
 import com.ljyh.mei.ui.screen.search.SearchScreen
+import com.ljyh.mei.ui.screen.playlist.component.LocalPlaylistLocateHost
+import com.ljyh.mei.ui.screen.playlist.component.PlaylistLocateChromeLayer
+import com.ljyh.mei.ui.screen.playlist.component.PlaylistLocateHostState
+import com.ljyh.mei.ui.screen.source.LibrarySharePresenter
+import com.ljyh.mei.ui.screen.source.LocalLibrarySharePresenter
+import com.ljyh.mei.ui.screen.source.SupportsDetachedLibraryShareBackdrop
+import com.ljyh.mei.ui.screen.source.navigateSourceContent
+import com.ljyh.mei.ui.screen.listentogether.openListenInvitation
 import com.ljyh.mei.ui.navigation.MeiNavEntryViewModelStoreOwner
 import com.ljyh.mei.ui.navigation.MeiNavigator
 import com.ljyh.mei.ui.navigation.MeiRoute
@@ -223,68 +333,150 @@ import com.ljyh.mei.ui.theme.LocalAccentSeedColor
 import com.ljyh.mei.utils.log.CrashHandler
 import com.ljyh.mei.utils.cache.preloadImage
 import com.ljyh.mei.playback.nextPlaybackMediaItemIndex
+import com.ljyh.mei.ui.model.MoreAction
+import com.ljyh.mei.ui.model.availableFor
 import com.ljyh.mei.utils.dataStore
 import com.ljyh.mei.utils.get
-import com.ljyh.mei.utils.log.FileLoggingTree
 import com.ljyh.mei.utils.netease.NeteaseUtils.getAndroidId
 import com.ljyh.mei.utils.rememberPreference
+import com.ljyh.mei.utils.toEnum
 import com.ljyh.mei.utils.rememberEnumPreference
-import com.ljyh.mei.utils.VersionUpdateChecker
-import com.ljyh.mei.utils.VersionUpdateResult
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.Backdrop
-import com.kyant.backdrop.backdrops.rememberCanvasBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.ljyh.mei.widget.MusicWidgets
+import com.ljyh.mei.widget.decodeWidgetContent
+import io.github.neoruaa.glasmio.glass.render.Backdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCanvasBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
+import java.io.IOException
 import javax.inject.Inject
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
+    companion object {
+        const val ACTION_OPEN_SONG_RECOGNITION = "com.ljyh.mei.action.OPEN_SONG_RECOGNITION"
+        const val EXTRA_RECOGNITION_PROVIDER = "recognition_provider"
+        private const val PENDING_MUSIC_URL = "pending_music_url"
+        private const val GLASS_HDR_BOOTSTRAP_PREFS = "glass_hdr_bootstrap"
+        private const val KEY_GLASS_HDR_OUTPUT = "glass_hdr_output"
+    }
+
+    private fun readGlassHdrBootstrap(): Boolean =
+        getSharedPreferences(GLASS_HDR_BOOTSTRAP_PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_GLASS_HDR_OUTPUT, false)
+
+    private fun writeGlassHdrBootstrap(enabled: Boolean) {
+        val prefs = getSharedPreferences(GLASS_HDR_BOOTSTRAP_PREFS, Context.MODE_PRIVATE)
+        if (!prefs.contains(KEY_GLASS_HDR_OUTPUT) || prefs.getBoolean(KEY_GLASS_HDR_OUTPUT, false) != enabled) {
+            prefs.edit().putBoolean(KEY_GLASS_HDR_OUTPUT, enabled).apply()
+        }
+    }
 
     @Inject
     lateinit var database: AppDatabase
 
     @Inject
+    lateinit var sourceEffects: com.ljyh.mei.source.platform.SourcePlatformEffects
+
+    @Inject
     lateinit var colorRepository: ColorRepository
 
     @Inject
-    lateinit var apiService: ApiService
+    lateinit var sourceLinks: com.ljyh.mei.source.core.SourceLinkRouter
+    @Inject
+    lateinit var sourceRouter: com.ljyh.mei.source.core.SourceRouter
+    @Inject
+    lateinit var sourceFeatures: com.ljyh.mei.source.core.SourceFeatureClient
+    @Inject
+    lateinit var sourcePreferences: com.ljyh.mei.source.core.SourcePreferences
+    @Inject
+    lateinit var recognitionSession: SongRecognitionSession
+
+    private val startupUpdates by viewModels<StartupUpdateViewModel>()
     private var userData by mutableStateOf(UserData.VISITOR)
     private var pictureInPictureMode by mutableStateOf(false)
+    private var hasTopTabs = false
     private var floatingLyricsRequest: Boolean? = null
     private var musicService: MusicService? = null
+    private var openSongRecognition by mutableStateOf(false)
+    private var recognitionProviderId: String? = null
+    private val externalLinks = ExternalMusicLinks()
+    private var widgetDestination by mutableStateOf<Pair<String, String?>?>(null)
 
 
     @androidx.annotation.OptIn(UnstableApi::class)
-    @RequiresApi(Build.VERSION_CODES.S)
     @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         pictureInPictureMode = isInPictureInPictureMode
         readFloatingLyricsIntent(intent)
-        enableEdgeToEdge()
-        CrashHandler.init(this)
-        if (BuildConfig.DEBUG) {
-            // 开发模式：既输出到 Logcat，也输出到文件
-            Timber.plant(Timber.DebugTree())
-            Timber.plant(FileLoggingTree(this))
+        if (savedInstanceState == null) readRecognitionIntent(intent)
+        readWidgetDestination(intent)
+        if (savedInstanceState != null) {
+            externalLinks.receive(Intent.ACTION_VIEW, savedInstanceState.getString(PENDING_MUSIC_URL))
         } else {
-            // Release 模式：主要是植入文件记录器
-            Timber.plant(FileLoggingTree(this))
+            externalLinks.receive(intent.action, intent.dataString, intent.flags)
         }
+        val bootstrapHdr = readGlassHdrBootstrap()
+        configureGlassDynamicRange(window, hdrEnabled = bootstrapHdr)
+        enableEdgeToEdge()
+        val contentRoot = findViewById<android.view.View>(android.R.id.content)
+        fun pageInsets(insets: WindowInsetsCompat) = applyPageTopInsets(insets, hasTopTabs)
+        // Keep final dispatch and animation frames aligned with the current navigation layout.
+        ViewCompat.setOnApplyWindowInsetsListener(contentRoot) { _, insets -> pageInsets(insets) }
+        ViewCompat.setWindowInsetsAnimationCallback(contentRoot,
+            object : WindowInsetsAnimationCompat.Callback(DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+                override fun onProgress(
+                    insets: WindowInsetsCompat,
+                    runningAnimations: MutableList<WindowInsetsAnimationCompat>,
+                ): WindowInsetsCompat = pageInsets(insets)
+            },
+        )
+        CrashHandler.init(this)
+        lifecycleScope.launch {
+            val initialPreferences = dataStore.data.first()
+            sourcePreferences.seed(initialPreferences)
+            val hdrEnabled = initialPreferences.glassHdrOutputEnabled()
+            writeGlassHdrBootstrap(hdrEnabled)
+            if (hdrEnabled != bootstrapHdr) {
+                configureGlassDynamicRange(window, hdrEnabled = hdrEnabled)
+            }
+            initializeContent(initialPreferences)
+        }
+    }
+
+    @androidx.annotation.OptIn(UnstableApi::class)
+    @OptIn(ExperimentalMaterial3Api::class)
+    private fun initializeContent(initialPreferences: Preferences) {
+        val initialHdrOutput = initialPreferences.glassHdrOutputEnabled()
         setContent {
             val context = this@MainActivity
             val lifecycleOwner = LocalLifecycleOwner.current
             val backStack = rememberNavBackStack(MeiRoute(Screen.Home.route))
-            val navController = remember(backStack) {
-                MeiNavigator(context = context, backStack = backStack)
+            val selectedTab = rememberSaveable { mutableStateOf(Screen.Home.route) }
+            val searchReturnTab = rememberSaveable { mutableStateOf(Screen.Home.route) }
+            val pageHeaders = rememberSaveable(saver = MeiloXPageHeaders.Saver) { MeiloXPageHeaders() }
+            val entryViewModelOwners = remember { mutableMapOf<String, MeiNavEntryViewModelStoreOwner>() }
+            DisposableEffect(entryViewModelOwners) {
+                onDispose {
+                    entryViewModelOwners.values.forEach(MeiNavEntryViewModelStoreOwner::clear)
+                    entryViewModelOwners.clear()
+                }
+            }
+            val adaptiveNavigation = rememberGlasmioAdaptiveNavigationState()
+            var sidebarLibraryExpanded by rememberSaveable { mutableStateOf(true) }
+            val navController = remember(backStack, selectedTab, searchReturnTab) {
+                MeiNavigator(context, backStack, selectedTab, searchReturnTab)
             }
             val pageAppearanceOverrides = remember {
                 mutableStateMapOf<String, Pair<Any, Boolean>>()
@@ -299,25 +491,75 @@ class MainActivity : ComponentActivity() {
                 }
             }
             // Search chrome belongs to the search destination, including back navigation.
-            val active = navController.currentRoute == Screen.Search.route
+            val active by remember(navController) {
+                derivedStateOf { navController.currentRoute == Screen.Search.route }
+            }
             var focusSearchOnEntry by remember { mutableStateOf(false) }
-            val dynamicTheme by rememberPreference(DynamicThemeKey, defaultValue = false)
-            val accentColorArgb by rememberPreference(AccentColorKey, DefaultAccentColorArgb)
             val appAppearance by rememberEnumPreference(AppAppearanceKey, AppAppearance.System)
-            val (lastSelectedTab, setLastSelectedTab) = rememberPreference(LastSelectedTabKey, Index.Home.name)
+            val setLastSelectedTab: (String) -> Unit = remember(context) {
+                { tabName ->
+                    lifecycleScope.launch {
+                        context.dataStore.edit { prefs ->
+                            if (prefs[LastSelectedTabKey] != tabName) {
+                                prefs[LastSelectedTabKey] = tabName
+                            }
+                        }
+                    }
+                }
+            }
             val recognizeClipboardLinks by rememberPreference(RecognizeClipboardLinksKey, false)
-            val navigationPreferences by context.dataStore.data
-                .collectAsState<Preferences, Preferences?>(initial = null)
+            val navigationPreferencesFlow = remember(context) {
+                context.dataStore.data.distinctUntilChanged(::sameObservedAppPreferences)
+            }
+            val navigationPreferences by navigationPreferencesFlow
+                .collectAsState<Preferences, Preferences?>(initial = initialPreferences)
+            var glassDiffusionEdit by remember { mutableStateOf<Pair<Float, Boolean>?>(null) }
+            val updateGlassDiffusion: (Float, Boolean) -> Unit = remember {
+                { value, save -> glassDiffusionEdit = value to save }
+            }
+            LaunchedEffect(context) {
+                snapshotFlow { glassDiffusionEdit?.takeIf { (_, save) -> save } }
+                    .collectLatest { edit ->
+                        if (edit == null) return@collectLatest
+                        val value = edit.first
+                        try {
+                            context.dataStore.edit { it[GlassDiffusionKey] = value }
+                            // Keep the live value until the shared preferences catch up.
+                            snapshotFlow { navigationPreferences?.get(GlassDiffusionKey) }.first { it == value }
+                        } catch (error: IOException) {
+                            Timber.w(error, "Could not save glass diffusion")
+                        }
+                        if (glassDiffusionEdit == edit) glassDiffusionEdit = null
+                    }
+            }
+            val themeColorMode = navigationPreferences?.get(ThemeColorModeKey).toEnum(ThemeColorMode.Default)
+            val dynamicTheme = themeColorMode == ThemeColorMode.Artwork
+            LaunchedEffect(navigationPreferences?.glassHdrOutputEnabled()) {
+                val hdrEnabled = navigationPreferences?.glassHdrOutputEnabled()
+                if (hdrEnabled != null) writeGlassHdrBootstrap(hdrEnabled)
+                if (hdrEnabled != initialHdrOutput) {
+                    // Recreate material layers in the new window color space, as in the demo.
+                    recreate()
+                }
+            }
             val colorfulPageBackgrounds = navigationPreferences?.let {
                 it[com.ljyh.mei.constants.ColorfulDetailBackgroundsKey] ?: true
             } ?: false
+            val mergeNavigationSearch = navigationPreferences?.get(MergeNavigationSearchKey) ?: false
             val keepBottomBarExpanded = navigationPreferences?.get(KeepBottomBarExpandedKey) ?: false
+            val horizontalSafeAreaEnabled = navigationPreferences?.get(HorizontalSafeAreaEnabledKey) ?: true
             val bottomFloatingContentExtraSpacing =
                 (navigationPreferences?.get(BottomFloatingContentExtraSpacingKey)
                     ?: DefaultBottomFloatingContentExtraSpacing)
                     .coerceIn(0, MaxBottomFloatingContentExtraSpacing).dp
-            val liquidGlassEnabled = navigationPreferences?.get(LiquidGlassEnabledKey) ?: true
-            val reduceTransparency = navigationPreferences?.get(ReduceTransparencyKey) ?: false
+            val shaderEffectsSupported = isRuntimeShaderSupported()
+            val liquidGlassEnabled = shaderEffectsSupported &&
+                (navigationPreferences?.get(LiquidGlassEnabledKey) ?: true)
+            var compatibilityNoticeDismissed by rememberSaveable { mutableStateOf(false) }
+            val showCompatibilityNotice = !shaderEffectsSupported && !compatibilityNoticeDismissed &&
+                navigationPreferences?.get(LegacyApiCompatibilityNoticeShownKey) != true
+            val reduceTransparency = !shaderEffectsSupported ||
+                navigationPreferences?.get(ReduceTransparencyKey) == true
             val predictiveBackAnimationEnabled =
                 navigationPreferences?.get(PredictiveBackAnimationEnabledKey) ?: true
             val podcastsEnabled = navigationPreferences?.get(PodcastsEnabledKey) ?: true
@@ -334,32 +576,24 @@ class MainActivity : ComponentActivity() {
             val navigationTabOrder = navigationPreferences?.get(NavigationTabOrderKey)
                 ?: Index.DefaultOrder.joinToString(",", transform = Index::name)
             var playerConnection by remember { mutableStateOf<PlayerConnection?>(null) }
-            var clipboardLink by remember { mutableStateOf<NeteaseMusicLink?>(null) }
-            var clipboardInspected by rememberSaveable { mutableStateOf(false) }
-            var startupUpdateResult by remember { mutableStateOf<VersionUpdateResult?>(null) }
-
-            LaunchedEffect(Unit) {
-                try {
-                    val betaUpdatesEnabled = context.dataStore.data.first()[BetaUpdatesEnabledKey] ?: false
-                    val result = VersionUpdateChecker.check(
-                        BuildConfig.VERSION_NAME,
-                        betaUpdatesEnabled = betaUpdatesEnabled,
-                    )
-                    val currentBetaUpdatesEnabled = context.dataStore.data.first()[BetaUpdatesEnabledKey] ?: false
-                    if (result is VersionUpdateResult.UpdateAvailable &&
-                        result.comparisonKnown &&
-                        currentBetaUpdatesEnabled == betaUpdatesEnabled
-                    ) {
-                        startupUpdateResult = result
-                    }
-                } catch (cancellation: CancellationException) {
-                    throw cancellation
-                } catch (_: Exception) {
-                    return@LaunchedEffect
-                }
+            var playbackRestoreFinished by remember { mutableStateOf(false) }
+            var hasHadPlayback by remember { mutableStateOf(false) }
+            val hasSavedQueue = remember { initialPreferences.hasSavedPlaybackQueue() }
+            var showPlaybackRestore by remember { mutableStateOf(false) }
+            LaunchedEffect(Unit) { showPlaybackRestore = hasSavedQueue }
+            LaunchedEffect(playerConnection) {
+                val connection = playerConnection ?: return@LaunchedEffect
+                connection.service.awaitPlaybackRestore()
+                playbackRestoreFinished = true
             }
+            var playerVisibilitySynchronized by remember { mutableStateOf(false) }
+            val playerLyricsRequest = remember { mutableStateOf(false) }
+            val playerSavedState = rememberSaveableStateHolder()
+            val receivedView by externalLinks.receivedView.collectAsState()
+            var clipboardLink by remember { mutableStateOf<OwnedSourceLink?>(null) }
+            var clipboardInspected by rememberSaveable { mutableStateOf(false) }
+            val startupUpdate by startupUpdates.pending.collectAsStateWithLifecycle()
 
-            var isMeasured by remember { mutableStateOf(false) }
             DisposableEffect(Unit) {
                 val intent = Intent(context, MusicService::class.java)
 
@@ -377,6 +611,8 @@ class MainActivity : ComponentActivity() {
                                 database,
                                 lifecycleOwner.lifecycleScope
                             )
+                        } else {
+                            playbackRestoreFinished = true
                         }
                     }
 
@@ -386,12 +622,22 @@ class MainActivity : ComponentActivity() {
                         Timber.tag("MainActivity").d("Service Disconnected")
                         playerConnection?.dispose() // 假设你有 dispose 方法清理资源
                         playerConnection = null
+                        playbackRestoreFinished = true
+                    }
+
+                    override fun onNullBinding(name: ComponentName?) {
+                        playbackRestoreFinished = true
+                    }
+
+                    override fun onBindingDied(name: ComponentName?) {
+                        playbackRestoreFinished = true
                     }
                 }
 
-                // 启动并绑定服务
-                context.startService(intent)
-                context.bindService(intent, connection, Context.BIND_AUTO_CREATE)
+                // Binding creates the service; Media3 starts foreground service ownership for playback.
+                if (!context.bindService(intent, connection, Context.BIND_AUTO_CREATE)) {
+                    playbackRestoreFinished = true
+                }
 
                 onDispose {
                     // Compose 销毁时解绑
@@ -456,55 +702,37 @@ class MainActivity : ComponentActivity() {
                     }
                     val context = this@MainActivity
                     Timber.tag("MainActivity").d("获取当前歌曲颜色: $song")
-                    val color = colorRepository.getColorOrExtract(context, song.coverUrl)
+                    val color = colorRepository.getColorOrExtract(context, song.coverUrl, song.trackRef)
                     targetThemeColor = color.takeUnless { it == Color.Black }
                     Timber.tag("MainActivity").d("获取歌曲颜色: $targetThemeColor")
 
                 }
 
             }
-            var navigationBarVisible by remember { mutableStateOf(true) }
-            val navigationBarExpanded = keepBottomBarExpanded || navigationBarVisible
-            val keepBottomBarExpandedState = rememberUpdatedState(keepBottomBarExpanded)
-            LaunchedEffect(keepBottomBarExpanded) {
-                if (keepBottomBarExpanded) navigationBarVisible = true
-            }
             val scrollPlayerSheet = remember { mutableStateOf<GlasmioBottomSheetState?>(null) }
-            val searchActiveState = rememberUpdatedState(active)
-            val nestedScrollConnection = remember {
-                object : NestedScrollConnection {
-
-                    override fun onPreScroll(
-                        available: Offset,
-                        source: NestedScrollSource
-                    ): Offset {
-                        if (keepBottomBarExpandedState.value) return Offset.Zero
-                        // Read the actual sheet state for every event. Page scrolling remains
-                        // unconsumed, but cannot move the mini player's return target mid-flight.
-                        val sheet = scrollPlayerSheet.value
-                        if (sheet != null && !sheet.isCollapsed && !sheet.isDismissed) {
-                            return Offset.Zero
-                        }
-                        val route = navController.currentRoute
-                        val handlesNavigationBar = !searchActiveState.value &&
-                            (route == null ||
-                                route in homeNavigationRoutes ||
-                                route == Screen.Search.route)
-                        if (!handlesNavigationBar) return Offset.Zero
-
-                        if (available.y < -10f) {
-                            // 向下滑
-                            navigationBarVisible = false
-                        }
-
-                        if (available.y > 10f) {
-                            // 向上滑
-                            navigationBarVisible = true
-                        }
-
-                        return Offset.Zero
-                    }
+            val navigationScrollAllowed = remember { mutableStateOf(false) }
+            val scrollSheetAllowsNavigation by remember(scrollPlayerSheet) {
+                derivedStateOf {
+                    val scrollSheet = scrollPlayerSheet.value
+                    scrollSheet == null || scrollSheet.isCollapsed || scrollSheet.isDismissed
                 }
+            }
+            val navigationViewportProvider = remember(pageHeaders, navController) {
+                { pageHeaders.entry(navController.currentEntry?.contentKey ?: MeiRoute(Screen.Home.route).contentKey).viewport }
+            }
+            val pageChromeColors = remember(pageHeaders, navController) {
+                derivedStateOf {
+                    navController.currentEntry?.let { pageHeaders.entry(it.contentKey).spec.colors }
+                }
+            }
+            val navigationScroll = rememberMeiloXNavigationScrollState(
+                viewportProvider = navigationViewportProvider,
+                enabled = navigationScrollAllowed.value && !active && !keepBottomBarExpanded &&
+                    scrollSheetAllowsNavigation,
+            )
+            val navigationBarExpanded = keepBottomBarExpanded || !navigationScroll.compactTarget
+            LaunchedEffect(keepBottomBarExpanded) {
+                if (keepBottomBarExpanded) navigationScroll.expand()
             }
 
 
@@ -516,16 +744,22 @@ class MainActivity : ComponentActivity() {
                 AppAppearance.Dark -> true
             }
             val defaultAccent = if (effectiveDark) Color(0xFFFF4245) else Color(DefaultAccentColorArgb.toInt())
-            val configuredAccent = if (accentColorArgb == DefaultAccentColorArgb) {
-                defaultAccent
-            } else {
-                Color(accentColorArgb.toInt())
+            val accentSeedColor = when (themeColorMode) {
+                ThemeColorMode.Default -> null
+                ThemeColorMode.Artwork -> targetThemeColor
+                ThemeColorMode.Custom -> navigationPreferences?.get(AccentColorKey)?.let { Color(it.toInt()) }
             }
-            val effectiveAccent = if (dynamicTheme) targetThemeColor ?: defaultAccent else configuredAccent
-            val accentSeedColor = if (dynamicTheme) {
-                targetThemeColor
-            } else {
-                Color(accentColorArgb.toInt()).takeUnless { accentColorArgb == DefaultAccentColorArgb }
+            val effectiveAccent = accentSeedColor ?: defaultAccent
+            val glassAppearance = remember(liquidGlassEnabled, reduceTransparency) {
+                val appearance = derivedStateOf(structuralEqualityPolicy()) {
+                    GlassAppearance(
+                        liquidGlassEnabled, reduceTransparency,
+                        glassDiffusion = glassDiffusionEdit?.first
+                            ?: navigationPreferences?.get(GlassDiffusionKey)
+                            ?: DefaultGlassDiffusion,
+                    )
+                }
+                LocalGlassAppearance providesComputed { appearance.value }
             }
             MusicTheme(
                 seedColor = effectiveAccent,
@@ -538,33 +772,26 @@ class MainActivity : ComponentActivity() {
                 )
                 // The regular page backdrop is a static color, so avoid recording a full-screen
                 // layer just to replay the same pixels for every glass consumer.
-                val staticGlassBackdrop = rememberCanvasBackdrop {
-                    drawRect(glassColors.groupedBackground)
-                }
-                // Picture-in-picture still needs a recorded cover image backdrop.
-                val pipBackdrop = rememberLayerBackdrop()
-                val glassBackdrop = if (pictureInPictureMode && playerConnection != null) {
-                    pipBackdrop
-                } else {
-                    staticGlassBackdrop
-                }
-                // Keep the base page backdrop and the bottom controls' sample
-                // layer separate. Page glass samples [glassBackdrop], while the
-                // bottom layer records the page after it has rendered. Controls
-                // then sample [bottomBackdrop] without sampling themselves.
-                val bottomBackdrop = rememberLayerBackdrop()
+                val glassBackdrop = rememberCanvasBackdrop(glassColors.groupedBackground)
+                val pageContentBackdrop = rememberLayerBackdrop()
+                // Sample the page content directly so bottom controls do not
+                // pull GlasmioNavigationHeader's own nested backdrop DAG into every prepareTree walk.
                 // Popups are hosted in a separate Android window. Wrap the recorded page layer
                 // before combining it so its sample coordinates use the popup's real screen
                 // position rather than the popup-local overshoot origin.
-                val bottomControlsBackdrop = rememberSharedGlassBackdrop(glassBackdrop, bottomBackdrop)
+                val bottomControlsBackdrop = rememberSharedGlassBackdrop(glassBackdrop, pageContentBackdrop)
                 CompositionLocalProvider(
+                    com.ljyh.mei.ui.local.LocalAppPreferences provides navigationPreferences,
                     LocalGlassBackdrop provides glassBackdrop,
                     LocalGlassColors provides glassColors,
-                    LocalGlassAppearance provides GlassAppearance(liquidGlassEnabled, reduceTransparency),
+                    glassAppearance,
+                    LocalUpdateGlassDiffusion provides updateGlassDiffusion,
                     LocalBlurBackdrop provides bottomControlsBackdrop,
+                    LocalPopUpButtonPageBackdrop provides pageContentBackdrop,
                     LocalAccentSeedColor provides accentSeedColor,
                     LocalPageAppearance provides registerPageAppearance,
                     LocalColorfulPageBackgrounds provides colorfulPageBackgrounds,
+                    LocalGlasmioHorizontalSafeAreaEnabled provides horizontalSafeAreaEnabled,
                 ) {
                     GlasmioTextSelectionHost(
                         backdrop = bottomControlsBackdrop,
@@ -578,21 +805,41 @@ class MainActivity : ComponentActivity() {
                             collapsed = stringResource(R.string.menu_collapsed),
                         ),
                     ) {
+                    CopyNamePopoverHost(Modifier.fillMaxSize()) {
                     BoxWithConstraints(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(MaterialTheme.colorScheme.background)
-                            .nestedScroll(nestedScrollConnection)
-                            .onSizeChanged {
-                                isMeasured = true
-                            }
+                            .background(if (pictureInPictureMode) Color.Black else MaterialTheme.colorScheme.background)
+                            .nestedScroll(navigationScroll.nestedScrollConnection)
                     ) {
+                    val usesWideLayout = rememberDeviceInfo().usesWideLayout
+                    val horizontalBar = horizontalBottomBarDimensions()
+                    val horizontalBarActive = horizontalBar != null
+                    val topBarMode = usesWideLayout && !horizontalBarActive
+                    SideEffect {
+                        if (hasTopTabs != topBarMode) {
+                            hasTopTabs = topBarMode
+                            ViewCompat.requestApplyInsets(findViewById(android.R.id.content))
+                        }
+                    }
+                    val bottomNavigationSurfaceHeight = horizontalBar?.height ?: NavigationBarSurfaceHeight
+                    val bottomNavigationHorizontalMargin = horizontalBar?.sideMargin ?: BottomBarHorizontalPadding
+                    val bottomNavigationReservation = bottomNavigationSurfaceHeight + NavigationBarBottomMargin
+                    val playlistLocateHost = remember { PlaylistLocateHostState() }
+                    val selectionToolbar = remember { com.ljyh.mei.ui.local.SelectionToolbarState() }
+                    val miniPlayerHeight = if (topBarMode) LandscapeMiniPlayerHeight else MiniPlayerHeight
                     val focusManager = LocalFocusManager.current
                     val keyboardController = LocalSoftwareKeyboardController.current
                     val density = LocalDensity.current
+                    val navigationLayoutDirection = LocalLayoutDirection.current
                     val windowsInsets = WindowInsets.systemBars
-                    val navigationInsets = WindowInsets.navigationBars
-                    val currentRoute = navController.currentRoute
+                    val pageWindowInsets = remember(horizontalSafeAreaEnabled, windowsInsets) {
+                        if (horizontalSafeAreaEnabled) windowsInsets
+                        else windowsInsets.only(WindowInsetsSides.Vertical)
+                    }
+                    val bottomSystemInsets = WindowInsets.navigationBars.union(WindowInsets.displayCutout)
+                    val currentEntry = navController.currentEntry
+                    val currentRoute = currentEntry?.route
                     val handlesKeyboardInsets = active || currentRoute == Screen.Search.route ||
                         currentRoute?.startsWith("${Screen.PrivateConversation.route}/") == true ||
                         currentRoute?.startsWith("${Screen.Comment.route}/") == true
@@ -611,9 +858,9 @@ class MainActivity : ComponentActivity() {
                     val imeInsets = WindowInsets.ime
                     // Keep IME animation reads in measurement instead of recomposing the page.
                     // Plain padding retains the existing unconsumed-inset behavior.
-                    val bottomControlInsets = remember(navigationInsets, bottomFloatingContentExtraSpacing) {
-                        navigationInsets.only(WindowInsetsSides.Bottom)
-                            .union(WindowInsets(bottom = bottomNavigationHorizontalMargin))
+                    val bottomControlInsets = remember(bottomSystemInsets, bottomFloatingContentExtraSpacing) {
+                        bottomSystemInsets.only(WindowInsetsSides.Bottom)
+                            .union(WindowInsets(bottom = BottomBarHorizontalPadding))
                             .add(WindowInsets(bottom = bottomFloatingContentExtraSpacing))
                     }
                     val searchBottomInsets = remember(
@@ -686,51 +933,74 @@ class MainActivity : ComponentActivity() {
 
 
                     val currentNavigationItems = rememberUpdatedState(navigationItems)
-                    val shouldAllowNavigationBar =
-                        (currentRoute == null ||
-                                navigationItems.fastAny { it.route == currentRoute } ||
-                                currentRoute == Screen.Search.route) &&
-                                !active
+                    val shouldAllowNavigationBar = allowsBottomNavigation(currentRoute)
+                    val showsBottomNavigation = shouldAllowNavigationBar && !topBarMode &&
+                        selectionToolbar.content.value == null
+                    SideEffect { navigationScrollAllowed.value = showsBottomNavigation }
+                    // A merged horizontal bar is centered and leaves no inline accessory slot.
+                    val supportsInlinePlayer = horizontalBarActive && !mergeNavigationSearch
+                    val inlineMiniPlayer = supportsInlinePlayer && showsBottomNavigation && navigationPreferences != null
                     // Route visibility must not reset the expanded/compact shape. This keeps a
                     // MiniNav compact while it fades out. The expanded preference overrides
                     // scrolling without changing which routes can display the navigation bar.
-                    val shouldCompactNavigationBar = !navigationBarExpanded
                     val shouldCompactMiniPlayer =
-                        shouldAllowNavigationBar && !navigationBarExpanded
+                        !topBarMode && shouldAllowNavigationBar && !navigationBarExpanded
 
 
 
                     val searchBarFocusRequester = remember { FocusRequester() }
+                    val searchToolbarResultsSpace = searchToolbarSurfaceHeight() + searchControlSpacing
                     // Keep the anchor stable while the navigation morphs. The mini player
                     // moves inside the collapsed host with the same continuous spring.
                     val collapsedBottomReservation = when {
-                        active -> navigationBottomMargin + 56.dp + NavigationBarBottomMargin
-                        shouldAllowNavigationBar ->
-                            navigationBottomMargin + NavigationBarHeight - NavigationBarBottomMargin
+                        active && !topBarMode -> navigationBottomMargin + searchToolbarResultsSpace
+                        shouldAllowNavigationBar && !topBarMode && !inlineMiniPlayer ->
+                            navigationBottomMargin + bottomNavigationReservation
                         else -> navigationBottomMargin
                     }
-                    val collapsedBound = collapsedBottomReservation + MiniPlayerHeight
+                    val collapsedBound = collapsedBottomReservation + miniPlayerHeight
                     val searchMiniPlayerOffset = remember(
-                        active, searchToolbarBottomPadding, navigationBottomMargin,
+                        active, searchToolbarBottomPadding, navigationBottomMargin, topBarMode,
                     ) {
                         {
                             // Read IME padding during placement so both controls move together.
-                            if (active) -(searchToolbarBottomPadding.calculateBottomPadding() -
+                            if (active && !topBarMode) -(searchToolbarBottomPadding.calculateBottomPadding() -
                                 navigationBottomMargin).coerceAtLeast(0.dp)
                             else 0.dp
                         }
                     }
 
-                    val compactNavigationProgress = animateFloatAsState(
-                        targetValue = if (shouldCompactNavigationBar) 1f else 0f,
-                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                        label = "CompactBottomNavigation",
-                    )
+                    val compactNavigationProgress = navigationScroll.compactProgress
+                    val miniPlayerVerticalTravel = if (topBarMode || supportsInlinePlayer) 0.dp else {
+                        MiniPlayerInlineVerticalTravel + (bottomNavigationSurfaceHeight - NavigationBarSurfaceHeight) / 2
+                    }
+                    val expandedTabWidth = remember(horizontalBar) { mutableIntStateOf(0) }
+                    val accessoryLayout = remember(horizontalBar, inlineMiniPlayer, compactNavigationProgress, expandedTabWidth, miniPlayerVerticalTravel) {
+                        horizontalBar?.let {
+                            MiniPlayerAccessoryLayout(
+                                it.height, it.sideMargin, inlineMiniPlayer, expandedTabWidth, compactNavigationProgress,
+                                verticalTravel = miniPlayerVerticalTravel,
+                            )
+                        }
+                    }
                     val playerBottomSheetState = rememberGlasmioBottomSheetState(
                         dismissedBound = 0.dp,
                         collapsedBound = collapsedBound,
                         expandedBound = maxHeight,
+                        initialAnchor = collapsedAnchor,
                     )
+                    LaunchedEffect(openSongRecognition, playerBottomSheetState) {
+                        if (openSongRecognition) {
+                            if (!playerBottomSheetState.isCollapsed && !playerBottomSheetState.isDismissed) {
+                                playerBottomSheetState.collapseSoft()
+                            }
+                            recognitionSession.selectSource(RecognitionSource.Playback)
+                            Screen.SongRecognition.navigate(navController) {
+                                recognitionProviderId?.let { addQuery("providerId", Uri.encode(it)) }
+                            }
+                            openSongRecognition = false
+                        }
+                    }
                     LaunchedEffect(playerBottomSheetState, focusManager, keyboardController) {
                         snapshotFlow { playerBottomSheetState.isContentVisible }.collect { visible ->
                             if (visible) {
@@ -741,10 +1011,43 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
-                    val compactMiniPlayerProgress = rememberMiniPlayerCompactProgress(
+                    val miniPlayerChromeMotion = rememberMiniPlayerChromeMotion(
                         compact = shouldCompactMiniPlayer,
                         sheet = playerBottomSheetState,
+                        centerTravel = miniPlayerVerticalTravel,
                     )
+                    val chromeHintProgress = navigationScroll.scrollHintProgress
+                    // UIKit's hint wrapper retains the regular accessory reservation even
+                    // while the visible accessory is inline. Include the bottom allocation.
+                    val chromeReservation = remember(
+                        playerBottomSheetState, navigationBottomMargin, bottomNavigationSurfaceHeight, miniPlayerHeight,
+                        inlineMiniPlayer,
+                    ) {
+                        {
+                            bottomNavigationSurfaceHeight + navigationBottomMargin +
+                                if (inlineMiniPlayer || playerBottomSheetState.isDismissed) 0.dp
+                                else NavigationBarBottomMargin + miniPlayerHeight
+                        }
+                    }
+                    val navigationHint = remember(chromeHintProgress, chromeReservation, navigationBottomMargin, bottomNavigationSurfaceHeight) {
+                        MiniPlayerChromeHint(chromeHintProgress) {
+                            bottomNavigationSurfaceHeight + navigationBottomMargin - chromeReservation() / 2
+                        }
+                    }
+                    val miniPlayerHint = remember(
+                        chromeHintProgress, chromeReservation, miniPlayerChromeMotion,
+                        playerBottomSheetState, miniPlayerVerticalTravel, searchMiniPlayerOffset,
+                    ) {
+                        MiniPlayerChromeHint(chromeHintProgress) {
+                            val miniAnchor = if (playerBottomSheetState.progress == 0f &&
+                                !playerBottomSheetState.isDragging
+                            ) playerBottomSheetState.value else playerBottomSheetState.collapsedBound
+                            miniAnchor -
+                                miniPlayerVerticalTravel * miniPlayerChromeMotion.verticalProgress.value -
+                                searchMiniPlayerOffset() -
+                                chromeReservation() / 2
+                        }
+                    }
                     val playerBackgroundReady = remember { mutableStateOf(false) }
                     val onPlayerBackgroundReadyChanged = remember {
                         { ready: Boolean -> playerBackgroundReady.value = ready }
@@ -766,66 +1069,109 @@ class MainActivity : ComponentActivity() {
                                 playerBottomSheetState.progress >= 0.99f
                         }
                     }.value
+                    val playerContentVisibleState = remember(playerBottomSheetState) {
+                        derivedStateOf { playerBottomSheetState.isContentVisible }
+                    }
+                    val playerContentVisible by playerContentVisibleState
                     val playerDismissed by remember(playerBottomSheetState) {
                         derivedStateOf { playerBottomSheetState.isDismissed }
                     }
-                    val searchResultsBottomPadding = remember(searchBottomInsets, density, playerDismissed) {
-                        searchBottomInsets.add(
-                            WindowInsets(bottom = NavigationBarHeight - NavigationBarBottomMargin +
-                                if (playerDismissed) 0.dp else MiniPlayerHeight),
+                    val reservedMiniPlayerHeight = if (playerDismissed) 0.dp else miniPlayerHeight
+                    val expandedChromeHeight = bottomChromeReservation(
+                        bottomNavigationSurfaceHeight, reservedMiniPlayerHeight,
+                        compact = false, inline = supportsInlinePlayer, miniPlayerTravel = miniPlayerVerticalTravel,
+                    )
+                    val compactChromeHeight = bottomChromeReservation(
+                        bottomNavigationSurfaceHeight, reservedMiniPlayerHeight,
+                        compact = true, inline = supportsInlinePlayer, miniPlayerTravel = miniPlayerVerticalTravel,
+                    )
+                    SideEffect {
+                        navigationScroll.reservationTravelPx = with(density) {
+                            // Round up so the lazy list can clamp to the end even with fractional density.
+                            kotlin.math.ceil((expandedChromeHeight - compactChromeHeight).toPx()).toInt()
+                        }
+                    }
+                    val pageBottomInset = rememberUpdatedState<(String, Density) -> Int> { route, insetDensity ->
+                        val usesBottomSearch = route == Screen.Search.route && !topBarMode
+                        val chromeHeight = when {
+                            usesBottomSearch -> searchToolbarResultsSpace + reservedMiniPlayerHeight
+                            topBarMode || !allowsBottomNavigation(route) -> reservedMiniPlayerHeight
+                            navigationScroll.reservationCompact -> compactChromeHeight
+                            else -> expandedChromeHeight
+                        }
+                        val margin = if (usesBottomSearch) searchBottomInsets else bottomControlInsets
+                        val systemBottom = pageWindowInsets.getBottom(insetDensity)
+                        if (chromeHeight > 0.dp) {
+                            maxOf(systemBottom, margin.getBottom(insetDensity) + with(insetDensity) { chromeHeight.roundToPx() })
+                        } else systemBottom
+                    }
+                    val searchResultsBottomPadding = remember(pageBottomInset, density) {
+                        playerAwareWindowInsetsForRoute(
+                            Screen.Search.route, WindowInsets(0, 0, 0, 0), pageBottomInset,
                         ).asPaddingValues(density)
                     }
-                    val pageDarkAppearance = currentRoute?.let { pageAppearanceOverrides[it]?.second }
+                    val pageDarkAppearance = currentEntry?.let { pageAppearanceOverrides[it.contentKey]?.second }
                     val statusBarDark = isPlayerPage || (pageDarkAppearance ?: effectiveDark)
                     val windowConfiguration = LocalConfiguration.current
-                    DisposableEffect(
-                        window, windowInsetsController, windowConfiguration,
-                        isPlayerPage, statusBarDark, effectiveDark, keepScreenOnInPlayer,
-                    ) {
+                    // Configure window layout only when its configuration or theme changes.
+                    // Player phase changes only update appearance below; repeating edge-to-edge
+                    // setup at 99% can dispatch a window traversal during the settling tail.
+                    DisposableEffect(window, windowInsetsController, windowConfiguration, effectiveDark) {
                         val transparent = android.graphics.Color.TRANSPARENT
                         enableEdgeToEdge(
-                            statusBarStyle = if (isPlayerPage) {
-                                // The expanded player renders artwork behind the status bar;
-                                // keep its foreground white regardless of the app theme.
-                                SystemBarStyle.dark(transparent)
-                            } else {
-                                SystemBarStyle.auto(transparent, transparent) { statusBarDark }
-                            },
-                            navigationBarStyle = SystemBarStyle.auto(transparent, transparent) {
-                                effectiveDark
-                            },
+                            statusBarStyle = SystemBarStyle.auto(transparent, transparent) { statusBarDark },
+                            navigationBarStyle = SystemBarStyle.auto(transparent, transparent) { effectiveDark },
                         )
-                        // Keep this explicit because the API 35+ edge-to-edge implementation can
-                        // retain the previous appearance while the bottom sheet settles.
-                        windowInsetsController.isAppearanceLightStatusBars =
-                            !statusBarDark
-                        // Even an unchanged flag dispatches window attributes and a traversal.
-                        val keepScreenOnFlag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
-                        val wantsScreenOn = isPlayerPage && keepScreenOnInPlayer
-                        val hasScreenOn = window.attributes.flags and keepScreenOnFlag != 0
-                        if (hasScreenOn != wantsScreenOn) {
-                            if (wantsScreenOn) window.addFlags(keepScreenOnFlag)
-                            else window.clearFlags(keepScreenOnFlag)
-                        }
-                        // Keep the navigation bar transparent instead of applying the platform
-                        // contrast scrim.
                         window.navigationBarColor = transparent
                         window.isNavigationBarContrastEnforced = false
                         window.navigationBarDividerColor = transparent
                         onDispose { }
                     }
-                    val immersiveLandscapePlayer = isPlayerPage &&
-                        windowConfiguration.orientation == Configuration.ORIENTATION_LANDSCAPE
-                    DisposableEffect(windowInsetsController, immersiveLandscapePlayer) {
+                    DisposableEffect(window, windowConfiguration, effectiveDark, statusBarDark) {
+                        val lightStatusBars = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        window.insetsController?.setSystemBarsAppearance(
+                            if (statusBarDark) 0 else lightStatusBars,
+                            lightStatusBars,
+                        )
+                        onDispose { }
+                    }
+                    val keepScreenOnSettled by remember(playerBottomSheetState) {
+                        derivedStateOf {
+                            when {
+                                playerBottomSheetState.isTransitioning -> null
+                                else -> playerBottomSheetState.isExpanded
+                            }
+                        }
+                    }
+                    DisposableEffect(window, keepScreenOnSettled, keepScreenOnInPlayer) {
+                        val keepScreenOnFlag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                        val hasScreenOn = window.attributes.flags and keepScreenOnFlag != 0
+                        val wantsScreenOn = when {
+                            !keepScreenOnInPlayer -> false
+                            keepScreenOnSettled != null -> keepScreenOnSettled == true
+                            else -> hasScreenOn
+                        }
+                        if (hasScreenOn != wantsScreenOn) {
+                            if (wantsScreenOn) window.addFlags(keepScreenOnFlag)
+                            else window.clearFlags(keepScreenOnFlag)
+                        }
+                        onDispose { }
+                    }
+                    val immersivePlayer = playerContentVisible && usesWideLayout
+                    // Glasmio owns status bar visibility throughout the horizontal bottom bar layout.
+                    val playerSystemBars = if (horizontalBarActive) {
+                        WindowInsetsCompat.Type.navigationBars()
+                    } else WindowInsetsCompat.Type.systemBars()
+                    DisposableEffect(windowInsetsController, immersivePlayer, playerSystemBars) {
                         val previousBehavior = windowInsetsController.systemBarsBehavior
-                        if (immersiveLandscapePlayer) {
+                        if (immersivePlayer) {
                             windowInsetsController.systemBarsBehavior =
                                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                            windowInsetsController.hide(WindowInsetsCompat.Type.statusBars())
+                            windowInsetsController.hide(playerSystemBars)
                         }
                         onDispose {
-                            if (immersiveLandscapePlayer) {
-                                windowInsetsController.show(WindowInsetsCompat.Type.statusBars())
+                            if (immersivePlayer) {
+                                windowInsetsController.show(playerSystemBars)
                                 windowInsetsController.systemBarsBehavior = previousBehavior
                             }
                         }
@@ -850,6 +1196,10 @@ class MainActivity : ComponentActivity() {
                             navController.popBackStack()
                         }
                     }
+                    val openSearchTab: (Boolean) -> Unit = { requestFocus ->
+                        navController.navigateTopLevel(Screen.Search.route)
+                        focusSearchOnEntry = requestFocus && navController.currentRoute == Screen.Search.route
+                    }
 
                     val onSearch: (String) -> Unit = {
                         if (it.isNotEmpty()) {
@@ -861,22 +1211,20 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    LaunchedEffect(Unit) {
-                        lifecycleScope.launch {
-                            getAndroidId(this@MainActivity)
-                            if (dataStore.get(DeviceIdKey, "").isEmpty()) {
-                                dataStore.edit { settings ->
-                                    settings[DeviceIdKey] = com.ljyh.mei.utils.getDeviceId()
-                                }
-                            }
-                        }
-                    }
-                    DisposableEffect(playerConnection, playerBottomSheetState, isMeasured) {
-                        val player =
-                            playerConnection?.player ?: return@DisposableEffect onDispose { }
-                        if (!isMeasured) return@DisposableEffect onDispose { }
+                    DisposableEffect(playerConnection, playerBottomSheetState) {
+                        playerVisibilitySynchronized = false
+                        val connection = playerConnection ?: return@DisposableEffect onDispose { }
+                        val player = connection.player
                         fun syncPlayerVisibility() {
-                            playerBottomSheetState.syncPlaybackVisibility(player.currentMediaItem != null)
+                            val hasCurrentMediaItem = player.currentMediaItem != null
+                            if (hasCurrentMediaItem || hasHadPlayback) {
+                                playerBottomSheetState.syncPlaybackVisibility(
+                                    hasCurrentMediaItem,
+                                    animate = hasHadPlayback,
+                                )
+                            }
+                            if (hasCurrentMediaItem) hasHadPlayback = true
+                            playerVisibilitySynchronized = true
                         }
                         val listener = object : Player.Listener {
                             override fun onEvents(player: Player, events: Player.Events) {
@@ -893,9 +1241,81 @@ class MainActivity : ComponentActivity() {
                         syncPlayerVisibility()
                         onDispose {
                             player.removeListener(listener)
+                            playerVisibilitySynchronized = false
                         }
                     }
-                    val selectionToolbar = remember { com.ljyh.mei.ui.local.SelectionToolbarState() }
+                    val selectNavigationItem: (Index) -> Unit = { screen ->
+                        focusManager.clearFocus()
+                        setLastSelectedTab(screen.name)
+                        navController.navigateTopLevel(screen.route)
+                    }
+                    LaunchedEffect(widgetDestination, playerConnection, playerVisibilitySynchronized, playerBottomSheetState) {
+                        val request = widgetDestination ?: return@LaunchedEffect
+                        val (action, mediaId) = request
+                        fun openDestination(tab: Index) {
+                            if (tab in navigationItems) selectNavigationItem(tab)
+                            else navController.navigate(tab.route)
+                        }
+                        when (action) {
+                            MusicWidgets.ACTION_OPEN_PLAYER,
+                            MusicWidgets.ACTION_OPEN_LYRICS,
+                            MusicWidgets.ACTION_OPEN_COMMENTS,
+                            -> {
+                                val connection = playerConnection ?: return@LaunchedEffect
+                                if (!playerVisibilitySynchronized) return@LaunchedEffect
+                                connection.service.awaitPlaybackRestore()
+                                val item = connection.player.currentMediaItem
+                                if (item != null) {
+                                    if (action == MusicWidgets.ACTION_OPEN_COMMENTS) {
+                                        val track = item.metadata
+                                        val ref = track?.trackRef
+                                        val provider = ref?.let { sourceRouter.registry.provider(it.providerId) }
+                                        if ((mediaId == null || mediaId == item.mediaId) && ref != null &&
+                                            MoreAction.COMMENT.availableFor(track, provider)
+                                        ) {
+                                            playerBottomSheetState.collapseSoft()
+                                            Screen.Comment.navigate(navController) {
+                                                addPath(Uri.encode(ref.trackId))
+                                                addQuery("providerId", Uri.encode(ref.providerId))
+                                            }
+                                        }
+                                    } else {
+                                        selectionToolbar.content.value = null
+                                        playerLyricsRequest.value = action == MusicWidgets.ACTION_OPEN_LYRICS
+                                        if (!playerBottomSheetState.isExpanded) playerBottomSheetState.expandSoft()
+                                    }
+                                }
+                            }
+                            else -> {
+                                playerLyricsRequest.value = false
+                                if (playerBottomSheetState.isContentVisible) playerBottomSheetState.collapseSoft()
+                                when (action) {
+                                    MusicWidgets.ACTION_OPEN_HISTORY -> openDestination(Index.History)
+                                    MusicWidgets.ACTION_OPEN_DAILY -> Screen.EveryDay.navigate(navController)
+                                    MusicWidgets.ACTION_OPEN_FAVORITES -> Screen.LibraryCategory.navigate(navController) {
+                                        addPath(LibraryPage.Songs.name)
+                                    }
+                                    MusicWidgets.ACTION_OPEN_STATS -> Screen.ListeningStats.navigate(navController)
+                                    MusicWidgets.ACTION_OPEN_SEARCH -> {
+                                        openSearchTab(true)
+                                    }
+                                    MusicWidgets.ACTION_OPEN_CHARTS -> Screen.PlaylistCategory.navigate(navController) {
+                                        addPath(Uri.encode("排行榜"))
+                                        addPath(Uri.encode(getString(R.string.search_category_rankings)))
+                                    }
+                                    MusicWidgets.ACTION_OPEN_LIBRARY -> openDestination(Index.Library)
+                                    MusicWidgets.ACTION_OPEN_PLAYLISTS -> openDestination(Index.FindMusic)
+                                    MusicWidgets.ACTION_OPEN_CONTENT -> mediaId?.let(::decodeWidgetContent)?.let {
+                                        navigateSourceContent(navController, it)
+                                    }
+                                }
+                            }
+                        }
+                        if (widgetDestination === request) {
+                            widgetDestination = null
+                            if (intent.action == action) intent.action = null
+                        }
+                    }
                     val pageVisible = remember(playerBottomSheetState, playerBackgroundReady) {
                         derivedStateOf {
                             !playerBottomSheetState.isExpanded || !playerBackgroundReady.value
@@ -904,90 +1324,275 @@ class MainActivity : ComponentActivity() {
                     val pageCacheActive = remember(playerBottomSheetState) {
                         derivedStateOf { playerBottomSheetState.isTransitioning }
                     }
+                    val selectedNavigationItem = if (navController.selectedTab == Screen.Search.route) Index.Search
+                        else navigationItems.firstOrNull { it.route == navController.selectedTab } ?: Index.Home
+                    val sidebarLibraryPages = remember(podcastsEnabled) {
+                        LibraryPage.entries.filter { it != LibraryPage.Artists && (it != LibraryPage.Podcasts || podcastsEnabled) }
+                    }
+                    val selectedLibraryPage = sidebarLibraryPages.firstOrNull {
+                        currentRoute == "${Screen.LibraryCategory.route}/${it.name}"
+                    }
+                    val searchToolbarVisible = active && !(topBarMode && adaptiveNavigation.sidebarExpanded)
+                    val landscapeTopSearchOverlay = topBarMode && searchToolbarVisible
+                    val alternateVersionPicker = rememberTrackAlternateVersionPicker(sourceRouter.registry, sourcePreferences, database)
+                    val currentPlayerSheet by rememberUpdatedState(playerBottomSheetState)
+                    suspend fun expandExternalTrackPlayer(
+                        connection: PlayerConnection,
+                        trackRef: TrackRef,
+                        requested: () -> Boolean,
+                    ) {
+                        if (pictureInPictureMode) return
+                        val ready = withTimeoutOrNull(3_000) {
+                            connection.service.currentMediaMetadata.first { it?.trackRef == trackRef }
+                            snapshotFlow { playerVisibilitySynchronized }.first { it }
+                            true
+                        } ?: false
+                        if (!ready || !requested() || pictureInPictureMode || playerConnection !== connection ||
+                            connection.service.currentMediaMetadata.value?.trackRef != trackRef) return
+                        selectionToolbar.content.value = null
+                        playerLyricsRequest.value = false
+                        if (!currentPlayerSheet.isExpanded) currentPlayerSheet.expandSoft()
+                    }
+                    suspend fun openLink(request: ExternalMusicLinks.Request, requested: () -> Boolean) {
+                        val link = when (request) {
+                            is ExternalMusicLinks.Request.View -> checkNotNull(sourceLinks.resolveUrl(request.url))
+                            is ExternalMusicLinks.Request.Clipboard -> request.link
+                        }
+                        if (!requested()) return
+                        val target = link.target
+                        if (target is SourceLinkTarget.Content && target.ref is TrackRef) {
+                            val track = checkNotNull(sourceLinks.loadTrack(link))
+                            // A cold VIEW launch can precede both service binding and queue restoration.
+                            val connection = checkNotNull(withTimeoutOrNull(10_000) {
+                                snapshotFlow { playerConnection }.filterNotNull().first().also {
+                                    it.service.awaitPlaybackRestore()
+                                }
+                            })
+                            if (!sourceLinks.isCurrent(link) || !requested()) return
+                            check(connection === playerConnection)
+                            val metadata = track.toMediaMetadata()
+                            val media = metadata.toMediaItem()
+                            connection.playQueue(ListQueue(id = "link-${media.mediaId}", title = track.title,
+                                items = listOf(media.mediaId to media)))
+                            if (request is ExternalMusicLinks.Request.View) {
+                                request.queued = true
+                                expandExternalTrackPlayer(connection, metadata.trackRef, requested)
+                            }
+                            return
+                        }
+                        // PiP can play a track, but page destinations require the full activity.
+                        snapshotFlow { pictureInPictureMode }.first { !it }
+                        if (!sourceLinks.isCurrent(link) || !requested()) return
+                        playerLyricsRequest.value = false
+                        if (currentPlayerSheet.isContentVisible) currentPlayerSheet.collapseSoft()
+                        when (target) {
+                            is SourceLinkTarget.Content -> navigateSourceContent(navController, target.ref)
+                            is SourceLinkTarget.Feature -> {
+                                require(target.route == Screen.ListenTogether.route)
+                                val invitation = target.parameters.get("invitationText")?.asString.orEmpty()
+                                require(invitation.isNotBlank())
+                                navController.openListenInvitation(link.providerId, invitation)
+                            }
+                        }
+                    }
+                    LaunchedEffect(lifecycleOwner, navController) {
+                        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                            externalLinks.collectPending { request, isCurrent ->
+                                try {
+                                    openLink(request, isCurrent)
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    if (isCurrent()) {
+                                        Toast.makeText(context, R.string.external_link_open_failed, Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (pictureInPictureMode) {
+                        playerConnection?.let { FloatingLyricsPipScreen(playerConnection = it) }
+                        return@BoxWithConstraints
+                    }
                     CompositionLocalProvider(
                         com.ljyh.mei.ui.local.LocalSelectionToolbar provides selectionToolbar,
                         LocalDatabase provides database,
                         LocalNavController provides navController,
                         LocalPlayerConnection provides playerConnection,
+                        com.ljyh.mei.ui.local.LocalPlayerContentVisible provides playerContentVisibleState,
+                        LocalPlayerAwareWindowInsets provides pageWindowInsets,
                         LocalUserData provides userData,
+                        LocalTrackAlternateVersionPicker provides alternateVersionPicker,
                     ) {
-                        if (pictureInPictureMode && playerConnection != null) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .layerBackdrop(pipBackdrop)
-                                    .trackBackdropPosition(pipBackdrop),
-                            ) {
-                                FloatingLyricsPipBackdrop(playerConnection = playerConnection!!)
-                            }
-                        }
-
-                        if (pictureInPictureMode && playerConnection != null) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer()
-                                    .layerBackdrop(bottomBackdrop)
-                                    .trackBackdropPosition(bottomBackdrop),
-                            ) {
-                                CompositionLocalProvider(
-                                    // Child glass controls sample the base page,
-                                    // never the bottom sample layer they create.
-                                    LocalGlassBackdrop provides glassBackdrop,
-                                ) {
-                                    FloatingLyricsPipScreen(playerConnection = playerConnection!!)
+                    GlasmioAdaptiveNavigationScaffold(
+                        state = adaptiveNavigation,
+                        layout = if (topBarMode) GlasmioNavigationLayout.TopTabs else GlasmioNavigationLayout.BottomBar,
+                        sidebarEnabled = selectionToolbar.content.value == null,
+                        extendContentUnderSidebar = true,
+                        contentBackdrop = pageContentBackdrop,
+                        sidebar = {
+                            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
+                                .padding(start = 10.dp, end = 10.dp, bottom = 10.dp)) {
+                                GlasmioSidebarToolbar(
+                                    leading = {
+                                        Text(stringResource(R.string.app_name), style = IosTypography.headline,
+                                            modifier = Modifier.padding(horizontal = 10.dp))
+                                    },
+                                    trailing = {
+                                        GlasmioIconButton(
+                                            onClick = { adaptiveNavigation.sidebarExpanded = false },
+                                            modifier = Modifier.semantics { contentDescription = getString(R.string.hide_sidebar) },
+                                        ) { GlasmioSidebarToggleIcon() }
+                                    },
+                                )
+                                GlasmioSidebarSearchField(
+                                    query = query.text,
+                                    onQueryChange = { next ->
+                                        if (!active) openSearchTab(false)
+                                        onQueryChange(TextFieldValue(next, TextRange(next.length)))
+                                    },
+                                    onSearch = {
+                                        if (query.text.isNotEmpty()) {
+                                            onSearch(query.text)
+                                        } else if (!active) openSearchTab(false)
+                                    },
+                                    placeholder = stringResource(R.string.search_bar_search),
+                                    modifier = Modifier.onFocusChanged { focusState ->
+                                        if (focusState.isFocused && navController.selectedTab != Screen.Search.route) openSearchTab(false)
+                                    },
+                                )
+                                val sidebarScrollState = rememberScrollState()
+                                Box(Modifier.weight(1f).fillMaxWidth()) {
+                                    Column(Modifier.fillMaxSize().verticalScroll(sidebarScrollState)) {
+                                        navigationItems.forEach { item ->
+                                            GlasmioSidebarRow(
+                                                title = stringResource(item.labelRes),
+                                                symbol = item.symbol,
+                                                selected = selectedLibraryPage == null && !active && item == selectedNavigationItem,
+                                                onClick = { selectNavigationItem(item) },
+                                            )
+                                        }
+                                        GlasmioSidebarSectionHeader(
+                                            title = stringResource(R.string.app_tab_library),
+                                            expanded = sidebarLibraryExpanded,
+                                            onExpandedChange = { sidebarLibraryExpanded = it },
+                                        )
+                                        if (sidebarLibraryExpanded) sidebarLibraryPages.forEach { page ->
+                                            GlasmioSidebarRow(
+                                                title = stringResource(page.titleRes),
+                                                symbol = page.symbol,
+                                                selected = page == selectedLibraryPage,
+                                                onClick = {
+                                                    focusManager.clearFocus()
+                                                    val tab = if (Index.Library in navigationItems) Index.Library else Index.Home
+                                                    setLastSelectedTab(tab.name)
+                                                    navController.selectTabPage(tab.route, "${Screen.LibraryCategory.route}/${page.name}")
+                                                },
+                                            )
+                                        }
+                                    }
+                                    MeiloXVerticalScrollBar(sidebarScrollState, Modifier.align(Alignment.CenterEnd))
                                 }
                             }
-                        } else {
+                        },
+                        overlay = {
+                            val locatorBottomPadding = remember(playerBottomSheetState) {
+                                {
+                                    val miniAnchor = if (playerBottomSheetState.progress == 0f &&
+                                        !playerBottomSheetState.isDragging
+                                    ) playerBottomSheetState.value else playerBottomSheetState.collapsedBound
+                                    miniAnchor + NavigationBarBottomMargin
+                                }
+                            }
+                            CompositionLocalProvider(LocalPlayerLyricsRequest provides playerLyricsRequest) {
+                                if (selectionToolbar.content.value == null) {
+                                    playerSavedState.SaveableStateProvider("player") {
+                                        AnimatedMiniPlayerLayer(
+                                            motion = miniPlayerChromeMotion,
+                                            hint = miniPlayerHint,
+                                            verticalTravel = miniPlayerVerticalTravel,
+                                            accessoryLayout = accessoryLayout,
+                                            searchVerticalOffset = searchMiniPlayerOffset,
+                                            searchBoundsState = adaptiveNavigation.tabBarBounds,
+                                            locatorBottomPadding = locatorBottomPadding,
+                                            playlistLocateHost = playlistLocateHost,
+                                            topBarMode = topBarMode,
+                                            state = playerBottomSheetState,
+                                            backdrop = bottomControlsBackdrop,
+                                            pageVisible = pageVisible,
+                                            pageDarkAppearance = pageDarkAppearance,
+                                            restoring = showPlaybackRestore && !playbackRestoreFinished,
+                                            onBackgroundReadyChanged = onPlayerBackgroundReadyChanged,
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                    ) {
                             // Page content is the backdrop source for the
                             // floating mini player and bottom controls. Its own
                             // glass controls sample the static backdrop instead
                             // of this source, avoiding a feedback loop.
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    // Keep sibling player/nav draw invalidations from recording
-                                    // the unchanged page again. Child updates remain live.
-                                    .layout { measurable, constraints ->
-                                        val placeable = measurable.measure(constraints)
-                                        layout(placeable.width, placeable.height) {
-                                            // Stop drawing page text, images and glass once the
-                                            // expanded mesh background can cover them completely.
-                                            if (pageVisible.value) {
-                                                placeable.place(0, 0)
-                                            }
-                                        }
-                                    }
-                                    .graphicsLayer {
-                                        // Reuse native-resolution page pixels while the sheet moves.
-                                        // Child updates still invalidate this live render layer.
-                                        compositingStrategy = if (pageCacheActive.value) {
-                                            CompositingStrategy.Offscreen
-                                        } else {
-                                            CompositingStrategy.Auto
-                                        }
-                                    }
-                                    // Match the opaque root behind transparent page content. Keep
-                                    // this outside the backdrop recording so glass samples are intact.
-                                    .background(MaterialTheme.colorScheme.background)
-                                    .layerBackdrop(bottomBackdrop)
-                                    .trackBackdropPosition(bottomBackdrop),
-                            ) {
+                            PlayerPageHost(pageVisible, pageCacheActive) {
                                 CompositionLocalProvider(
                                     LocalGlassBackdrop provides glassBackdrop,
                                 ) {
-                                    val entryViewModelOwners = remember {
-                                        mutableMapOf<String, MeiNavEntryViewModelStoreOwner>()
+                                    val headerMotion = remember {
+                                        val entry = navController.currentEntry ?: MeiRoute(Screen.Home.route)
+                                        GlasmioNavHeaderMotion(entry.contentKey) { from, to, pop ->
+                                            when {
+                                                usesTabMotion(from as String, to as String) ->
+                                                    GlasmioNavigationOperation.Tab
+                                                pop -> GlasmioNavigationOperation.Pop
+                                                else -> GlasmioNavigationOperation.Push
+                                            }
+                                        }
+                                    }
+                                    val librarySharePresenter = if (SupportsDetachedLibraryShareBackdrop) {
+                                        remember(bottomControlsBackdrop, headerMotion, usesWideLayout, playerBottomSheetState) {
+                                            LibrarySharePresenter(bottomControlsBackdrop) {
+                                                val frame = headerMotion.frame.value
+                                                val route = navController.currentRoute
+                                                !usesWideLayout &&
+                                                    !playerBottomSheetState.isContentVisible &&
+                                                    !playerBottomSheetState.isDragging &&
+                                                    selectionToolbar.content.value == null &&
+                                                    frame.phase == GlasmioNavigationPhase.Idle && frame.toEntryKey == navController.currentEntry?.contentKey &&
+                                                    (route == Screen.Library.route ||
+                                                        route == "${Screen.LibraryCategory.route}/${LibraryPage.Songs.name}")
+                                            }
+                                        }
+                                    } else null
+                                    LaunchedEffect(headerMotion, playlistLocateHost) {
+                                        // Start the locator's exit with the shared header transition without
+                                        // subscribing the root navigation tree to per-frame playTimeNanos ticks.
+                                        snapshotFlow {
+                                            val frame = headerMotion.frame.value
+                                            val idle = frame.phase == GlasmioNavigationPhase.Idle
+                                            idle to (if (idle) frame.toEntryKey else frame.fromEntryKey)
+                                        }.collect { (idle, activeKey) ->
+                                            playlistLocateHost.navigationVisible = idle
+                                            playlistLocateHost.activeEntryKey = activeKey
+                                        }
+                                    }
+                                    LaunchedEffect(pageHeaders, headerMotion, backStack) {
+                                        snapshotFlow {
+                                            val frame = headerMotion.frame.value
+                                            backStack.map { (it as MeiRoute).contentKey }.toSet() + frame.fromEntryKey + frame.toEntryKey
+                                        }.collect(pageHeaders::retain)
                                     }
                                     val viewModelEntryDecorator = remember(context) {
                                         NavEntryDecorator<NavKey>(
                                             onPop = { contentKey ->
-                                                entryViewModelOwners.remove(contentKey.toString())?.clear()
+                                                val key = contentKey.toString()
+                                                if (backStack.none { (it as? MeiRoute)?.contentKey == key }) {
+                                                    entryViewModelOwners.remove(key)?.clear()
+                                                }
                                             },
                                             decorate = { entry ->
-                                                val route = entry.contentKey.toString()
-                                                val owner = entryViewModelOwners.getOrPut(route) {
-                                                    MeiNavEntryViewModelStoreOwner(this@MainActivity)
+                                                val contentKey = entry.contentKey as String
+                                                val owner = entryViewModelOwners.getOrPut(contentKey) {
+                                                    MeiNavEntryViewModelStoreOwner(this@MainActivity, contentKey.navigationRoute())
                                                 }
                                                 CompositionLocalProvider(
                                                     LocalViewModelStoreOwner provides owner,
@@ -997,20 +1602,46 @@ class MainActivity : ComponentActivity() {
                                             },
                                         )
                                     }
-                                    val navEntries = rememberDecoratedNavEntries(
-                                        backStack = backStack,
-                                        entryDecorators = listOf(
-                                            rememberSaveableStateHolderNavEntryDecorator(),
-                                            viewModelEntryDecorator,
-                                        ),
-                                        entryProvider = { route ->
+                                    val windowsInsetsState = rememberUpdatedState(windowsInsets)
+                                    val landscapeSearchHeaderOffset = rememberUpdatedState(
+                                        if (landscapeTopSearchOverlay) searchToolbarResultsSpace +
+                                            com.ljyh.mei.constants.LandscapeSearchTopAdjustment else 0.dp,
+                                    )
+                                    val imeInsetsState = rememberUpdatedState(imeInsets)
+                                    val saveableEntryDecorator = rememberSaveableStateHolderNavEntryDecorator<NavKey>()
+                                    val entryDecorators = remember(saveableEntryDecorator, viewModelEntryDecorator) {
+                                        listOf(saveableEntryDecorator, viewModelEntryDecorator)
+                                    }
+                                    val retainedNavEntries = remember { mutableMapOf<NavKey, NavEntry<NavKey>>() }
+                                    val entryProvider = remember(
+                                        navController,
+                                        pageHeaders,
+                                        playerBottomSheetState,
+                                        currentNavigationItems,
+                                        windowsInsetsState,
+                                        pageBottomInset,
+                                        landscapeSearchHeaderOffset,
+                                        imeInsetsState,
+                                    ) {
+                                        val buildEntry: (NavKey) -> NavEntry<NavKey> = { route ->
                                             val meiRoute = route as MeiRoute
                                             NavEntry(
                                                 key = route,
-                                                contentKey = meiRoute.route,
+                                                contentKey = meiRoute.contentKey,
                                             ) {
                                                 // Retained entries must observe preferences loaded after recreation.
                                                 val entryNavigationItems = currentNavigationItems.value
+                                                if (meiRoute.route.isPlayerComments()) {
+                                                    // Reveal the composed comment page with the player's own motion.
+                                                    LaunchedEffect(meiRoute) {
+                                                        if (navController.currentEntry == meiRoute && playerBottomSheetState.isExpanded) {
+                                                            playerBottomSheetState.collapse(playerSheetSpring())
+                                                        }
+                                                    }
+                                                }
+                                                val currentWindowInsets = windowsInsetsState.value
+                                                val entryWindowInsets = if (LocalGlasmioHorizontalSafeAreaEnabled.current) currentWindowInsets
+                                                    else currentWindowInsets.only(WindowInsetsSides.Vertical)
                                                 val entryTopAppBarScrollBehavior = rememberGlasmioAppBarScrollBehavior(
                                                     canScroll = {
                                                         !meiRoute.route.startsWith("search_result/") &&
@@ -1018,56 +1649,70 @@ class MainActivity : ComponentActivity() {
                                                                 playerBottomSheetState.isDismissed)
                                                     },
                                                 )
-                                                LaunchedEffect(currentRoute) {
-                                                    if (meiRoute.route == currentRoute) {
-                                                        entryTopAppBarScrollBehavior.state
-                                                            .resetHeightOffset()
-                                                    }
-                                                }
-                                                LaunchedEffect(active) {
-                                                    if (active && meiRoute.route == currentRoute) {
-                                                        entryTopAppBarScrollBehavior.state
-                                                            .resetHeightOffset()
+                                                LaunchedEffect(meiRoute, entryTopAppBarScrollBehavior) {
+                                                    snapshotFlow { navController.currentEntry == meiRoute }.collect { isCurrent ->
+                                                        if (isCurrent) entryTopAppBarScrollBehavior.state.resetHeightOffset()
                                                     }
                                                 }
                                                 val entryPlayerAwareWindowInsets = remember(
-                                                    meiRoute.route,
-                                                    bottomInset,
-                                                    navigationBottomMargin,
-                                                    entryNavigationItems,
-                                                    navigationBarExpanded,
-                                                    playerDismissed,
-                                                    windowsInsets,
+                                                    meiRoute.route, entryWindowInsets, pageBottomInset,
                                                 ) {
                                                     playerAwareWindowInsetsForRoute(
-                                                        route = meiRoute.route,
-                                                        navigationItems = entryNavigationItems,
-                                                        navigationBarVisible = navigationBarExpanded,
-                                                        playerDismissed = playerDismissed,
-                                                        windowsInsets = windowsInsets,
-                                                        bottomInset = bottomInset,
-                                                        navigationBottomMargin = navigationBottomMargin,
+                                                        meiRoute.route, entryWindowInsets, pageBottomInset,
                                                     )
                                                 }
                                                 CompositionLocalProvider(
+                                                    LocalPageAppearance provides remember(meiRoute) {
+                                                        { _: String, owner: Any, isDark: Boolean? ->
+                                                            registerPageAppearance(meiRoute.contentKey, owner, isDark)
+                                                        }
+                                                    },
+                                                    com.ljyh.mei.ui.navigation.LocalMeiloXSearchTopPadding provides
+                                                        if (meiRoute.route == Screen.Search.route) landscapeSearchHeaderOffset.value else 0.dp,
                                                     LocalPlayerAwareWindowInsets provides
-                                                        if (meiRoute.route == Screen.Search.route) entryPlayerAwareWindowInsets.union(imeInsets)
+                                                        if (meiRoute.route == Screen.Search.route) entryPlayerAwareWindowInsets.union(imeInsetsState.value)
                                                         else entryPlayerAwareWindowInsets,
                                                 ) {
-                                                    navigationEntry(
-                                                        route = meiRoute.route,
-                                                        scrollBehavior = entryTopAppBarScrollBehavior,
-                                                        isNavigationTab = entryNavigationItems.any {
-                                                            it.route == meiRoute.route
-                                                        },
-                                                    )
+                                                    MeiloXPageEntry(meiRoute, pageHeaders, meiRoute.contentKey) {
+                                                        navigationEntry(
+                                                            route = meiRoute.route,
+                                                            scrollBehavior = entryTopAppBarScrollBehavior,
+                                                            isNavigationTab = meiRoute.isTabRoot &&
+                                                                (meiRoute.route == Screen.Search.route ||
+                                                                    entryNavigationItems.any { it.route == meiRoute.route }),
+                                                        )
+                                                    }
                                                 }
                                             }
-                                        },
+                                        }
+                                        { route: NavKey ->
+                                            val meiRoute = route as MeiRoute
+                                            if (meiRoute.isTabRoot) {
+                                                retainedNavEntries.getOrPut(route) { buildEntry(route) }
+                                            } else {
+                                                buildEntry(route)
+                                            }
+                                        }
+                                    }
+                                    val navEntries = rememberDecoratedNavEntries(
+                                        backStack = backStack,
+                                        entryDecorators = entryDecorators,
+                                        entryProvider = entryProvider,
                                     )
+                                    val activeTab = navController.selectedTab
+                                    val returnTab = navController.returnTab
+                                    val activeEntries = remember(navEntries, activeTab, returnTab) {
+                                        val selected = navEntries.filter { (it.contentKey as String).navigationTab() == activeTab }
+                                        val previous = returnTab?.let { tab ->
+                                            navEntries.lastOrNull { (it.contentKey as String).navigationTab() == tab }
+                                        }
+                                        listOfNotNull(previous) + selected
+                                    }
+                                    val retainedTabKeys = backStack.filterIsInstance<MeiRoute>()
+                                        .filter { it.isTabRoot }.map { it.contentKey }.toSet()
                                     val sceneStrategies = remember { listOf(SinglePaneSceneStrategy<NavKey>()) }
                                     val sceneState = rememberSceneState(
-                                        entries = navEntries,
+                                        entries = activeEntries,
                                         sceneStrategies = sceneStrategies,
                                         onBack = navController::popBackStack,
                                     )
@@ -1085,103 +1730,184 @@ class MainActivity : ComponentActivity() {
                                         isBackEnabled = !predictiveBackAnimationEnabled && canGoBack,
                                         onBackCompleted = { navController.popBackStack() },
                                     )
-                                    NavDisplay(
-                                        sceneState = sceneState,
-                                        // NavDisplay retains this state in remembered gesture calculations.
-                                        navigationEventState = navigationEventState,
-                                        modifier = Modifier.fillMaxSize(),
-                                        transitionSpec = {
-                                            if (usesHomeAlphaTransition()) {
-                                                homeAlphaTransition()
-                                            } else {
-                                                defaultTransitionSpec<NavKey>().invoke(this)
+                                    val navigationTabs = if (topBarMode) {
+                                        navigationItems.map { item ->
+                                            GlasmioTabItem(
+                                                key = item,
+                                                label = stringResource(item.labelRes),
+                                                symbol = item.symbol,
+                                            )
+                                        }
+                                    } else emptyList()
+                                    MeiloXNavigationScaffold(
+                                        navigator = navController,
+                                        headers = pageHeaders,
+                                        motion = headerMotion,
+                                        contentBackdrop = pageContentBackdrop,
+                                        topBar = if (topBarMode) ({ availableWidth ->
+                                            AnimatedVisibility(
+                                                visible = navigationPreferences != null &&
+                                                    selectionToolbar.content.value == null,
+                                                enter = fadeIn(), exit = fadeOut(),
+                                            ) {
+                                                DisposableEffect(Unit) {
+                                                    onDispose { adaptiveNavigation.tabBarBounds.value = null }
+                                                }
+                                                CompositionLocalProvider(
+                                                    LocalGlassColors provides (pageChromeColors.value ?: glassColors),
+                                                ) {
+                                                    GlasmioTabBar(
+                                                        items = navigationTabs,
+                                                        selectedKey = selectedNavigationItem,
+                                                        searchKey = Index.Search,
+                                                        searchLabel = stringResource(R.string.app_tab_search),
+                                                        onSelected = selectNavigationItem,
+                                                        onReselect = { item ->
+                                                            if (item == Index.Search) openSearchTab(true)
+                                                            else selectNavigationItem(item)
+                                                        },
+                                                        onSearchClick = { openSearchTab(true) },
+                                                        onSidebarToggle = adaptiveNavigation::toggleSidebar,
+                                                        sidebarToggleLabel = stringResource(
+                                                            if (adaptiveNavigation.sidebarExpanded) R.string.hide_sidebar else R.string.show_sidebar,
+                                                        ),
+                                                        modifier = Modifier.widthIn(max = minOf(560.dp, availableWidth))
+                                                            .onGloballyPositioned { adaptiveNavigation.tabBarBounds.value = it.boundsInWindow() },
+                                                    )
+                                                }
                                             }
-                                        },
-                                        popTransitionSpec = {
-                                            if (usesHomeAlphaTransition()) {
-                                                homeAlphaTransition()
-                                            } else {
-                                                defaultPopTransitionSpec<NavKey>().invoke(this)
-                                            }
-                                        },
-                                        predictivePopTransitionSpec = { swipeEdge ->
-                                            if (usesHomeAlphaTransition()) {
-                                                homeAlphaTransition()
-                                            } else {
-                                                defaultPredictivePopTransitionSpec<NavKey>()
-                                                    .invoke(this, swipeEdge)
-                                            }
-                                        },
-                                        transitionEffects = remember(
-                                            navController.usesMiuixTransitionEffects,
-                                        ) {
-                                            if (navController.usesMiuixTransitionEffects) {
-                                                NavDisplayTransitionEffects(
-                                                    enableCornerClip = true,
-                                                    dimAmount = 0.5f,
-                                                    blockInputDuringTransition = false,
-                                                )
-                                            } else {
-                                                NavDisplayTransitionEffects(
-                                                    enableCornerClip = false,
-                                                    dimAmount = 0f,
-                                                    blockInputDuringTransition = false,
-                                                )
-                                            }
-                                        },
-                                    )
-                                    AnimatedVisibility(
-                                        visible = active,
-                                        enter = fadeIn(),
-                                        exit = fadeOut(),
+                                        }) else null,
+                                        topBarPreferredWidth = if (topBarMode) {
+                                            minOf(560.dp, GlasmioTabBarDefaults.preferredWidth(navigationTabs, showsSidebar = true))
+                                        } else null,
                                     ) {
-                                        Box(
-                                            Modifier
-                                                .fillMaxSize()
-                                                .background(
-                                                    if (query.text.isEmpty()) Color.Transparent
-                                                    else MaterialTheme.colorScheme.background,
-                                                ),
+                                        val pageMiniPlayerVerticalOffset = remember(
+                                            miniPlayerChromeMotion,
+                                            miniPlayerVerticalTravel,
+                                            searchMiniPlayerOffset,
                                         ) {
-                                            if (query.text.isNotEmpty()) {
-                                                SearchScreen(
-                                                    query = query.text,
-                                                    onQueryChange = onQueryChange,
-                                                    onSearch = { query, type ->
-                                                        Screen.SearchResult.navigate(navController){
-                                                            addPath(Uri.encode(query))
-                                                            addPath(type.toString())
-                                                        }
-                                                    },
-                                                    onDismiss = clearSearchInput,
-                                                    modifier = Modifier
-                                                        .fillMaxSize()
-                                                        .padding(top = windowsInsets.asPaddingValues().calculateTopPadding())
-                                                        .padding(searchResultsBottomPadding),
-                                                )
+                                            {
+                                                miniPlayerVerticalTravel * miniPlayerChromeMotion.verticalProgress.value +
+                                                    searchMiniPlayerOffset()
+                                            }
+                                        }
+                                        CompositionLocalProvider(
+                                            LocalMiniPlayerChromeMotion provides miniPlayerChromeMotion,
+                                            LocalMiniPlayerSearchBounds provides adaptiveNavigation.tabBarBounds,
+                                            LocalMiniPlayerVerticalOffset provides pageMiniPlayerVerticalOffset,
+                                            LocalPlaylistLocateHost provides playlistLocateHost,
+                                            LocalLibrarySharePresenter provides librarySharePresenter,
+                                        ) {
+                                        val onNavDisplayBack = remember(navController) {
+                                            {
+                                                navController.popBackStack()
+                                                Unit
+                                            }
+                                        }
+                                        val navTransitionSpec = remember(navigationLayoutDirection, density.density) {
+                                            { scope: androidx.compose.animation.AnimatedContentTransitionScope<androidx.navigation3.scene.Scene<NavKey>> ->
+                                                val target = (scope.targetState.entries.last().contentKey as String).navigationRoute()
+                                                if (target.isPlayerComments()) {
+                                                    EnterTransition.None togetherWith ExitTransition.None
+                                                } else if (scope.usesTabMotion()) {
+                                                    scope.homeAlphaTransition()
+                                                } else {
+                                                    iosTransitionSpec<NavKey>(navigationLayoutDirection, density.density).invoke(scope)
+                                                }
+                                            }
+                                        }
+                                        val navPopTransitionSpec = remember(navigationLayoutDirection, density.density) {
+                                            { scope: androidx.compose.animation.AnimatedContentTransitionScope<androidx.navigation3.scene.Scene<NavKey>> ->
+                                                if (scope.usesTabMotion()) {
+                                                    scope.homeAlphaTransition()
+                                                } else {
+                                                    iosPopTransitionSpec<NavKey>(navigationLayoutDirection, density.density).invoke(scope)
+                                                }
+                                            }
+                                        }
+                                        val navPredictivePopTransitionSpec = remember(navigationLayoutDirection, density.density) {
+                                            { scope: androidx.compose.animation.AnimatedContentTransitionScope<androidx.navigation3.scene.Scene<NavKey>>, swipeEdge: Int ->
+                                                if (scope.usesTabMotion()) {
+                                                    scope.homeAlphaTransition()
+                                                } else {
+                                                    iosPredictivePopTransitionSpec<NavKey>(navigationLayoutDirection, density.density)
+                                                        .invoke(scope, swipeEdge)
+                                                }
+                                            }
+                                        }
+                                        GlasmioNavDisplay(
+                                            sceneState = sceneState,
+                                            motion = headerMotion,
+                                            // NavDisplay retains this state in remembered gesture calculations.
+                                            navigationEventState = navigationEventState,
+                                            // The scene-state overload needs this callback for in-content swipe back.
+                                            onBack = onNavDisplayBack,
+                                            swipeBackEnabled = (!active || currentEntry?.isTabRoot == false) && !playerContentVisible,
+                                            retainedTabKeys = retainedTabKeys,
+                                            modifier = Modifier.fillMaxSize(),
+                                            transitionSpec = navTransitionSpec,
+                                            popTransitionSpec = navPopTransitionSpec,
+                                            predictivePopTransitionSpec = navPredictivePopTransitionSpec,
+                                            transitionEffects = remember(
+                                                navController.usesTabTransition,
+                                            ) {
+                                                if (navController.usesTabTransition) {
+                                                    NavDisplayTransitionEffects(
+                                                        enableCornerClip = false,
+                                                        dimAmount = 0f,
+                                                        blockInputDuringTransition = false,
+                                                    )
+                                                } else IosNavigationTransitionEffects
+                                            },
+                                        )
+                                        }
+                                        AnimatedVisibility(
+                                            visible = active,
+                                            enter = fadeIn(),
+                                            exit = fadeOut(),
+                                        ) {
+                                            Box(
+                                                Modifier
+                                                    .fillMaxSize()
+                                                    .background(
+                                                        if (query.text.isEmpty()) Color.Transparent
+                                                        else MaterialTheme.colorScheme.background,
+                                                    ),
+                                            ) {
+                                                if (query.text.isNotEmpty()) {
+                                                    SearchScreen(
+                                                        query = query.text,
+                                                        onQueryChange = onQueryChange,
+                                                        onSearch = { query, type ->
+                                                            Screen.SearchResult.navigate(navController){
+                                                                addPath(Uri.encode(query))
+                                                                addPath(type.toString())
+                                                            }
+                                                        },
+                                                        onDismiss = clearSearchInput,
+                                                        modifier = Modifier
+                                                            .fillMaxSize()
+                                                            .padding(glasmioHorizontalContentPadding())
+                                                            .padding(top = windowsInsets.asPaddingValues().calculateTopPadding() +
+                                                                if (landscapeTopSearchOverlay) com.ljyh.mei.constants.LandscapeSearchTopPadding +
+                                                                    searchToolbarResultsSpace else 0.dp)
+                                                            .padding(searchResultsBottomPadding),
+                                                    )
+                                                }
                                             }
                                         }
                                     }
                                 }
-                            }
-                        if (selectionToolbar.content.value == null) AnimatedMiniPlayerLayer(
-                            compactProgress = compactMiniPlayerProgress,
-                            searchVerticalOffset = searchMiniPlayerOffset,
-                            state = playerBottomSheetState,
-                            backdrop = bottomControlsBackdrop,
-                            pageDarkAppearance = pageDarkAppearance,
-                            onBackgroundReadyChanged = onPlayerBackgroundReadyChanged,
-                        )
                         AnimatedVisibility(
-                            visible = active,
+                            visible = searchToolbarVisible,
                             enter = fadeIn(),
                             exit = fadeOut(),
-                            modifier = Modifier.align(Alignment.BottomCenter),
+                            modifier = Modifier.align(if (topBarMode) Alignment.TopCenter else Alignment.BottomCenter),
                         ) {
                             CompositionLocalProvider(
                                 LocalGlassBackdrop provides bottomControlsBackdrop,
                             ) {
-                                GlasmioSearchToolbar(
+                                MeiloXSearchToolbar(
                                     query = query,
                                     onQueryChange = onQueryChange,
                                     onSearch = onSearch,
@@ -1190,73 +1916,85 @@ class MainActivity : ComponentActivity() {
                                     placeholder = stringResource(R.string.search_bar_search),
                                     focusRequester = searchBarFocusRequester,
                                     autoFocus = focusSearchOnEntry,
+                                    topAligned = topBarMode,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = bottomNavigationHorizontalMargin)
-                                        .padding(searchToolbarBottomPadding)
-                                        // The 56dp controls are centered in a 64dp toolbar host.
-                                        .offset(y = 4.dp),
+                                        .then(if (topBarMode) Modifier
+                                            .padding(glasmioHorizontalContentPadding())
+                                            .padding(horizontal = IosPageHorizontalPadding)
+                                            .padding(windowsInsets.only(WindowInsetsSides.Top).asPaddingValues())
+                                            .padding(top = com.ljyh.mei.constants.LandscapeSearchTopPadding)
+                                        else Modifier.padding(horizontal = bottomNavigationHorizontalMargin)
+                                            .padding(searchToolbarBottomPadding)),
                                 )
                             }
                         }
 
-                        val selectedIndex = navigationItems.firstOrNull { it.route == currentRoute }
-                            ?: navigationItems.firstOrNull { it.name == lastSelectedTab }
-                            ?: Index.Home
-                        val navigationTabs = navigationItems.map { item ->
-                            GlasmioTabItem(
-                                key = item,
-                                label = stringResource(item.labelRes),
-                                symbol = item.symbol,
-                            )
-                        }
                         AnimatedVisibility(
-                            visible = navigationPreferences != null && shouldAllowNavigationBar &&
-                                selectionToolbar.content.value == null,
+                            visible = navigationPreferences != null && showsBottomNavigation,
                             enter = fadeIn(),
                             exit = fadeOut(),
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
-                                .zIndex(2f),
+                                // Keep expanded navigation and both compact controls below the mini-player.
+                                .zIndex(0.5f)
+                                // Detach the off-screen bottom bar (and its page backdrop pyramid) from
+                                // HWUI prepareTree once it slides below the viewport or the player covers it.
+                                .layout { measurable, constraints ->
+                                    val placeable = measurable.measure(constraints)
+                                    layout(placeable.width, placeable.height) {
+                                        if (pageVisible.value) {
+                                            val slidePx = ((navigationBottomMargin + bottomNavigationReservation + NavigationBarBottomMargin) *
+                                                playerBottomSheetState.progress.coerceIn(0f, 1f)).roundToPx()
+                                            if (slidePx < placeable.height + 2.dp.roundToPx()) {
+                                                placeable.place(0, slidePx)
+                                            }
+                                        }
+                                    }
+                                },
                         ) {
-                            AnimatedBottomNavigationRow(
-                                compactProgress = compactNavigationProgress,
-                                items = navigationTabs,
-                                selectedKey = selectedIndex,
-                                onExpand = { navigationBarVisible = true },
-                                onSelected = { screen ->
-                                    setLastSelectedTab(screen.name)
-                                    if (currentRoute == screen.route) {
-                                        navController.currentBackStackEntry?.savedStateHandle?.set(
-                                            "scrollToTop",
-                                            true,
-                                        )
-                                    } else {
-                                        navController.navigateTopLevel(screen.route)
-                                    }
-                                },
-                                onSearchClick = {
-                                    focusSearchOnEntry = true
-                                    if (currentRoute != Screen.Search.route) {
-                                        navController.navigate(Screen.Search.route)
-                                    }
-                                },
-                                backdrop = bottomControlsBackdrop,
-                                playerBottomSheetState = playerBottomSheetState,
-                                bottomMargin = navigationBottomMargin,
-                            )
+                            val navigationTabs = navigationItems.map { item ->
+                                GlasmioTabItem(
+                                    key = item,
+                                    label = stringResource(item.labelRes),
+                                    symbol = item.symbol,
+                                )
+                            }
+                            CompositionLocalProvider(
+                                LocalGlassColors provides (pageChromeColors.value ?: glassColors),
+                            ) {
+                                AnimatedBottomNavigationRow(
+                                    compactProgress = compactNavigationProgress,
+                                    hint = navigationHint,
+                                    items = navigationTabs,
+                                    selectedKey = selectedNavigationItem,
+                                    onExpand = navigationScroll::expand,
+                                    onSelected = selectNavigationItem,
+                                    onSearchClick = { openSearchTab(true) },
+                                    backdrop = bottomControlsBackdrop,
+                                    horizontal = horizontalBarActive,
+                                    mergeSearch = mergeNavigationSearch,
+                                    accessoryLayout = accessoryLayout?.takeIf { it.inline && !playerDismissed },
+                                    horizontalMargin = bottomNavigationHorizontalMargin,
+                                    bottomMargin = navigationBottomMargin,
+                                    onSearchBoundsChanged = { adaptiveNavigation.tabBarBounds.value = it },
+                                )
+                            }
                         }
                         selectionToolbar.content.value?.let { toolbar ->
                             Box(Modifier.align(Alignment.BottomCenter).zIndex(3f)
-                                .fillMaxWidth().padding(horizontal = 16.dp)
+                                .fillMaxWidth().glasmioAdaptiveContent().padding(horizontal = 16.dp)
                                 .padding(bottom = bottomInset + NavigationBarBottomMargin)) {
                                 CompositionLocalProvider(LocalGlassBackdrop provides bottomControlsBackdrop) {
                                     toolbar()
                                 }
                             }
                         }
-                        LaunchedEffect(recognizeClipboardLinks) {
-                            if (recognizeClipboardLinks && !clipboardInspected) {
+                        LaunchedEffect(recognizeClipboardLinks, receivedView) {
+                            if (receivedView) {
+                                clipboardInspected = true
+                                clipboardLink = null
+                            } else if (recognizeClipboardLinks && !clipboardInspected) {
                                 clipboardInspected = true
                                 val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                 val text = clipboard.primaryClip
@@ -1264,57 +2002,65 @@ class MainActivity : ComponentActivity() {
                                     ?.getItemAt(0)
                                     ?.coerceToText(this@MainActivity)
                                     ?.toString()
-                                clipboardLink = text?.let(NeteaseMusicLinkParser::parse)
+                                clipboardLink = text?.let { sourceLinks.resolve(it) }
                             }
                         }
-                        clipboardLink?.let { detectedLink ->
-                            ClipboardLinkPrompt(
-                                link = detectedLink,
-                                onDismiss = { clipboardLink = null },
-                                onOpen = {
-                                    clipboardLink = null
-                                    when (detectedLink) {
-                                        is NeteaseMusicLink.ListenTogether -> {
-                                            navController.currentBackStackEntry?.savedStateHandle?.set(
-                                                "listen_invitation",
-                                                detectedLink.invitationText,
-                                            )
-                                            Screen.ListenTogether.navigate(navController)
-                                        }
-                                        is NeteaseMusicLink.Song -> {
-                                            lifecycleScope.launch {
-                                                runCatching {
-                                                    apiService.getSongDetail(GetSongDetails(detectedLink.id.toString()))
-                                                        .songs
-                                                        .firstOrNull()
-                                                        ?: error(getString(R.string.clipboard_song_not_found))
-                                                }.onSuccess { song ->
-                                                    playerConnection?.playQueue(
-                                                        ListQueue(
-                                                            id = "clipboard-${song.id}",
-                                                            title = song.name,
-                                                            items = listOf(song.id.toString() to song.toMediaItem()),
-                                                        ),
-                                                    )
-                                                }.onFailure { error ->
-                                                    Toast.makeText(
-                                                        this@MainActivity,
-                                                        getString(R.string.clipboard_open_failed, error.message.orEmpty()),
-                                                        Toast.LENGTH_LONG,
-                                                    ).show()
-                                                }
-                                            }
-                                        }
-                                    }
+                        ClipboardLinkPrompt(
+                            link = clipboardLink.takeUnless { receivedView },
+                            onDismiss = { clipboardLink = null },
+                            onOpen = { detectedLink ->
+                                clipboardLink = null
+                                externalLinks.confirmClipboard(detectedLink)
+                            },
+                        )
+                        com.ljyh.mei.ui.screen.source.SourcePlatformEffectHost(sourceEffects)
+                        TrackAlternateVersionSheet(
+                            alternateVersionPicker,
+                            sourceFeatures,
+                            currentRoute = { navController.currentRoute },
+                        ) { track ->
+                            val media = track.toMediaMetadata().toMediaItem()
+                            playerConnection?.playQueue(ListQueue(
+                                id = "alternate-version-${media.mediaId}",
+                                title = track.title,
+                                items = listOf(media.mediaId to media),
+                            ))
+                        }
+                        if (!isRuntimeShaderSupported()) {
+                            val dismissNotice: () -> Unit = {
+                                compatibilityNoticeDismissed = true
+                                lifecycleScope.launch {
+                                    dataStore.edit { it[LegacyApiCompatibilityNoticeShownKey] = true }
+                                }
+                            }
+                            GlasmioAlertDialog(
+                                onDismissRequest = dismissNotice,
+                                visible = showCompatibilityNotice,
+                                title = stringResource(R.string.legacy_appearance_notice_title),
+                                message = stringResource(R.string.legacy_appearance_notice_message),
+                                buttons = listOf(
+                                    GlasmioAlertButtonSpec(stringResource(android.R.string.ok), onClick = dismissNotice),
+                                ),
+                            )
+                        }
+                        if (!showCompatibilityNotice) {
+                            VersionUpdateAlert(
+                                result = (startupUpdate as? StartupUpdate.App)?.release,
+                                onDismiss = startupUpdates::dismiss,
+                            )
+                            SourcePluginUpdateAlert(
+                                updates = (startupUpdate as? StartupUpdate.Plugins)?.updates,
+                                onDismiss = startupUpdates::dismiss,
+                                onOpenMarket = {
+                                    playerLyricsRequest.value = false
+                                    if (playerBottomSheetState.isContentVisible) playerBottomSheetState.collapseSoft()
+                                    Screen.SourceMarket.navigate(navController)
                                 },
                             )
                         }
-                        if (!pictureInPictureMode) NeteaseLegacyWebSessionNotice()
-                        VersionUpdateAlert(
-                            result = startupUpdateResult,
-                            onDismiss = { startupUpdateResult = null },
-                        )
                         }
+                    }
+                    }
                     }
                     }
                 }
@@ -1324,11 +2070,47 @@ class MainActivity : ComponentActivity() {
     }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        externalLinks.pendingViewUrl?.let { outState.putString(PENDING_MUSIC_URL, it) }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (intent.action == Intent.ACTION_VIEW) {
+            externalLinks.receive(intent.action, intent.dataString, intent.flags)
+            return
+        }
         setIntent(intent)
         readFloatingLyricsIntent(intent)
+        readRecognitionIntent(intent)
+        readWidgetDestination(intent)
         applyFloatingLyricsRequest()
+    }
+
+    private fun readWidgetDestination(intent: Intent?) {
+        val action = intent?.action ?: return
+        when (action) {
+            MusicWidgets.ACTION_OPEN_PLAYER,
+            MusicWidgets.ACTION_OPEN_LYRICS,
+            MusicWidgets.ACTION_OPEN_HISTORY,
+            MusicWidgets.ACTION_OPEN_DAILY,
+            MusicWidgets.ACTION_OPEN_FAVORITES,
+            MusicWidgets.ACTION_OPEN_STATS,
+            MusicWidgets.ACTION_OPEN_SEARCH,
+            MusicWidgets.ACTION_OPEN_CHARTS,
+            MusicWidgets.ACTION_OPEN_LIBRARY,
+            MusicWidgets.ACTION_OPEN_PLAYLISTS,
+            MusicWidgets.ACTION_OPEN_COMMENTS,
+            MusicWidgets.ACTION_OPEN_CONTENT,
+            -> widgetDestination = action to intent.getStringExtra(MusicWidgets.EXTRA_MEDIA_ID)
+        }
+    }
+
+    private fun readRecognitionIntent(intent: Intent) {
+        if (intent.action != ACTION_OPEN_SONG_RECOGNITION) return
+        recognitionProviderId = intent.getStringExtra(EXTRA_RECOGNITION_PROVIDER)
+        openSongRecognition = true
     }
 
     override fun onPostResume() {
@@ -1376,25 +2158,113 @@ class MainActivity : ComponentActivity() {
 
 }
 
-private val homeNavigationRoutes = Screen.MainScreens.map { it.route }.toSet()
-private val bottomNavigationHorizontalMargin = BottomBarHorizontalPadding
+/** Ignore volatile persistence keys so tab taps and playback snapshots do not recompose app chrome. */
+private fun sameObservedAppPreferences(old: Preferences, new: Preferences): Boolean {
+    if (old === new) return true
+    val oldMap = old.asMap()
+    val newMap = new.asMap()
+    for ((key, value) in oldMap) {
+        if (key == LastSelectedTabKey || key == PlaybackSnapshotKey) continue
+        if (newMap[key] != value) return false
+    }
+    for (key in newMap.keys) {
+        if (key == LastSelectedTabKey || key == PlaybackSnapshotKey) continue
+        if (key !in oldMap) return false
+    }
+    return true
+}
 
-private fun Scene<NavKey>.currentRoute(): String? =
-    entries.lastOrNull()?.contentKey as? String
+private fun Preferences.glassHdrOutputEnabled(): Boolean =
+    isRuntimeShaderSupported() && (this[GlassHdrEffectsKey] ?: false) &&
+        (this[LiquidGlassEnabledKey] ?: true) &&
+        !(this[ReduceTransparencyKey] ?: false)
+
+/** Keep status-bar-based page chrome below the floating window controls. */
+internal fun applyPageTopInsets(
+    insets: WindowInsetsCompat,
+    hasTopTabs: Boolean,
+): WindowInsetsCompat {
+    val statusType = WindowInsetsCompat.Type.statusBars()
+    val visibleStatus = insets.getInsets(statusType)
+    val status = if (hasTopTabs) {
+        insets.getInsetsIgnoringVisibility(statusType)
+    } else visibleStatus
+    val captionTop = insets.getInsets(WindowInsetsCompat.Type.captionBar()).top
+    val top = maxOf(status.top, captionTop)
+    if (status == visibleStatus && top == visibleStatus.top) return insets
+    return WindowInsetsCompat.Builder(insets)
+        .setInsets(statusType, Insets.of(status.left, top, status.right, status.bottom))
+        .build()
+}
+
+private val searchControlSpacing = 8.dp
+
+private val CancelPageGesturesOnDetach = Modifier.pointerInput(Unit) {}
+private val PageBehindPlayer = Modifier.layout { measurable, constraints ->
+    val placeable = measurable.measure(constraints)
+    layout(placeable.width, placeable.height) {}
+}
+
+@Composable
+internal fun PlayerPageHost(
+    visible: State<Boolean>,
+    cacheActive: State<Boolean>,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    Box(
+        Modifier.fillMaxSize()
+            .then(if (visible.value) CancelPageGesturesOnDetach else PageBehindPlayer)
+            .graphicsLayer {
+                compositingStrategy = if (cacheActive.value) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+            }
+            .background(MaterialTheme.colorScheme.background),
+        content = content,
+    )
+}
 
 @Composable
 private fun BoxScope.AnimatedMiniPlayerLayer(
-    compactProgress: State<Float>,
+    motion: MiniPlayerChromeMotion,
+    hint: MiniPlayerChromeHint,
+    verticalTravel: Dp,
+    accessoryLayout: MiniPlayerAccessoryLayout?,
     searchVerticalOffset: () -> Dp,
+    searchBoundsState: State<androidx.compose.ui.geometry.Rect?>,
+    locatorBottomPadding: () -> Dp,
+    playlistLocateHost: PlaylistLocateHostState,
+    topBarMode: Boolean,
     state: GlasmioBottomSheetState,
     backdrop: Backdrop,
+    pageVisible: State<Boolean>,
     pageDarkAppearance: Boolean?,
+    restoring: Boolean,
     onBackgroundReadyChanged: (Boolean) -> Unit,
 ) {
-    val miniPlayerVerticalOffset = remember(compactProgress, searchVerticalOffset) {
+    val miniPlayerVerticalOffset = remember(motion, verticalTravel, searchVerticalOffset) {
         {
-            (NavigationBarHeight - NavigationBarBottomMargin) * compactProgress.value +
+            verticalTravel * motion.verticalProgress.value +
                 searchVerticalOffset()
+        }
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(0.9f)
+            .layout { measurable, constraints ->
+                val placeable = measurable.measure(constraints)
+                layout(placeable.width, placeable.height) {
+                    if (pageVisible.value) {
+                        placeable.place(0, 0)
+                    }
+                }
+            },
+    ) {
+        CompositionLocalProvider(
+            LocalGlassBackdrop provides backdrop,
+            LocalMiniPlayerSearchBounds provides searchBoundsState,
+            LocalMiniPlayerVerticalOffset provides miniPlayerVerticalOffset,
+        ) {
+            PlaylistLocateChromeLayer(playlistLocateHost, locatorBottomPadding, topBarMode)
         }
     }
     Box(
@@ -1407,11 +2277,15 @@ private fun BoxScope.AnimatedMiniPlayerLayer(
             // sample layer while keeping page/player glass out of that source.
             LocalGlassBackdrop provides backdrop,
             LocalMiniPlayerAppearance provides pageDarkAppearance,
+            LocalMiniPlayerChromeMotion provides motion,
+            LocalMiniPlayerChromeHint provides hint,
+            LocalMiniPlayerAccessoryLayout provides accessoryLayout,
         ) {
             BottomSheetPlayer(
                 state = state,
                 modifier = Modifier.fillMaxSize(),
-                compactMiniPlayerProgress = compactProgress,
+                compactMiniPlayerProgress = motion.contentProgress,
+                restoring = restoring,
                 miniPlayerVerticalOffset = miniPlayerVerticalOffset,
                 onBackgroundReadyChanged = onBackgroundReadyChanged,
             )
@@ -1422,104 +2296,63 @@ private fun BoxScope.AnimatedMiniPlayerLayer(
 @Composable
 private fun AnimatedBottomNavigationRow(
     compactProgress: State<Float>,
+    hint: MiniPlayerChromeHint,
     items: List<GlasmioTabItem<Index>>,
     selectedKey: Index,
     onExpand: () -> Unit,
     onSelected: (Index) -> Unit,
     onSearchClick: () -> Unit,
     backdrop: Backdrop,
-    playerBottomSheetState: GlasmioBottomSheetState,
+    horizontal: Boolean,
+    mergeSearch: Boolean,
+    accessoryLayout: MiniPlayerAccessoryLayout?,
+    horizontalMargin: Dp,
     bottomMargin: Dp,
+    onSearchBoundsChanged: (androidx.compose.ui.geometry.Rect) -> Unit = {},
 ) {
-    BottomNavigationContact(
+    MeiloXBottomNavigationBar(
+        horizontal = horizontal,
+        items = items,
+        detachTrailingItem = !mergeSearch,
+        trailingItem = GlasmioTabItem(Index.Search, stringResource(R.string.app_tab_search), SfSymbol.Search),
+        selectedKey = selectedKey,
+        onExpand = onExpand,
+        onSelected = { item -> if (item == Index.Search) onSearchClick() else onSelected(item) },
+        onReselect = { item -> if (item == Index.Search) onSearchClick() else onSelected(item) },
+        compactProgress = compactProgress,
         backdrop = backdrop,
+        onItemBoundsChanged = { key, bounds -> if (key == Index.Search) onSearchBoundsChanged(bounds) },
+        horizontalAccessorySpace = accessoryLayout?.reservedSpace ?: 0.dp,
+        onExpandedMainWidthChanged = accessoryLayout?.let { layout ->
+            { width -> layout.expandedTabWidth.intValue = width }
+        },
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = bottomNavigationHorizontalMargin)
+            .padding(horizontal = horizontalMargin)
+            .glasmioNavigationScrollHint(hint.progress) {
+                TransformOrigin(.5f, hint.pivotFromTop().toPx() / size.height.coerceAtLeast(1f))
+            }
             .padding(bottom = bottomMargin)
-            .offset {
-                val slideOffset = (bottomMargin + NavigationBarHeight) *
-                    playerBottomSheetState.progress.coerceIn(0f, 1f)
-                // Compact controls shrink around the center of their expanded hosts.
-                val compactInset = (NavigationBarSurfaceHeight - MiniPlayerHeight) / 2 * compactProgress.value
-                IntOffset(x = 0, y = (slideOffset + compactInset).roundToPx())
-            },
-    ) {
-        GlasmioNavigationBar(
-            items = items,
-            selectedKey = selectedKey,
-            onExpand = onExpand,
-            onSelected = onSelected,
-            backdrop = backdrop,
-            compactProgress = compactProgress,
-            compactSize = MiniPlayerHeight,
-            modifier = Modifier.weight(1f).zIndex(1f),
-        )
-        Spacer(Modifier.size(width = 8.dp, height = 1.dp))
-        val contact = LocalBottomControlContact.current
-        Box(
-            modifier = Modifier.size(NavigationBarSurfaceHeight)
-                .then(contact?.takeIf { it.capturesLensSource.value }
-                    ?.neighborRecordingModifier ?: Modifier),
-            contentAlignment = Alignment.CenterEnd,
-        ) {
-            AnimatedHomeSearchButton(compactProgress, backdrop, onSearchClick)
-        }
-    }
+            .testTag("MeiloXBottomNavigationBounds"),
+    )
 }
 
-@Composable
-private fun AnimatedHomeSearchButton(
-    compactProgress: State<Float>,
-    backdrop: Backdrop,
-    onClick: () -> Unit,
-) {
-    val progress = compactProgress.value
-    GlasmioIconButton(
-        onClick = onClick,
-        backdrop = backdrop,
-        style = GlassSurfaceStyle.Navigation,
-        modifier = Modifier.size(NavigationBarSurfaceHeight - 16.dp * progress),
-        morphProgress = compactProgress,
-        morphCaptureWidth = NavigationBarSurfaceHeight,
-    ) {
-        SfIcon(
-            SfSymbol.Search,
-            contentDescription = stringResource(R.string.app_tab_search),
-            tint = LocalGlassColors.current.content,
-            size = 26.dp + (CompactBottomControlIconSize - 26.dp) * progress,
-            weight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-        )
-    }
-}
+private fun String.isPlayerComments(): Boolean =
+    startsWith("${Screen.Comment.route}/") && Uri.parse(this).getQueryParameter("fromPlayer") == "true"
 
 private fun playerAwareWindowInsetsForRoute(
     route: String,
-    navigationItems: List<Index>,
-    navigationBarVisible: Boolean,
-    playerDismissed: Boolean,
     windowsInsets: WindowInsets,
-    bottomInset: Dp,
-    navigationBottomMargin: Dp,
-): WindowInsets {
-    val allowsNavigationBar =
-        navigationItems.fastAny { it.route == route } || route == Screen.Search.route
-    var bottom = if (allowsNavigationBar || !playerDismissed) navigationBottomMargin else bottomInset
-    if (allowsNavigationBar && (navigationBarVisible || route == Screen.Setting.route)) {
-        bottom += NavigationBarHeight - NavigationBarBottomMargin
-    }
-    if (!playerDismissed || route == Screen.Setting.route) {
-        bottom += MiniPlayerHeight
-    }
-    return windowsInsets
-        .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)
-        .add(WindowInsets(top = 0.dp, bottom = bottom))
+    bottomInset: State<(String, Density) -> Int>,
+): WindowInsets = object : WindowInsets by windowsInsets {
+    override fun getBottom(density: Density): Int = bottomInset.value(route, density)
 }
 
-private fun AnimatedContentTransitionScope<Scene<NavKey>>.usesHomeAlphaTransition(): Boolean {
-    return initialState.currentRoute() in homeNavigationRoutes &&
-        targetState.currentRoute() in homeNavigationRoutes
-}
+private fun AnimatedContentTransitionScope<Scene<NavKey>>.usesTabMotion(): Boolean =
+    usesTabMotion(
+        initialState.entries.last().contentKey as String,
+        targetState.entries.last().contentKey as String,
+    )
 
 private fun AnimatedContentTransitionScope<Scene<NavKey>>.homeAlphaTransition(): ContentTransform =
     fadeIn() togetherWith fadeOut()

@@ -17,7 +17,7 @@ data class DownloadLibraryEntry(
     val album: String get() = song?.album?.takeIf(String::isNotBlank) ?: task?.songAlbum.orEmpty()
     val cover: String get() = song?.cover?.takeIf(String::isNotBlank) ?: task?.songCover.orEmpty()
     val canPlay: Boolean get() = !song?.path.isNullOrBlank() &&
-        (task == null || task.status == DownloadStatus.COMPLETED)
+        (song?.sourceType == SourceType.DOWNLOAD || task == null || task.status == DownloadStatus.COMPLETED)
     val isLocal: Boolean get() = song?.sourceType == SourceType.LOCAL
 }
 

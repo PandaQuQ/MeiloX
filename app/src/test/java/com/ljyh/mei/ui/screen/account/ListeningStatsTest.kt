@@ -42,6 +42,24 @@ class ListeningStatsTest {
     }
 
     @Test
+    fun reportOnlySourceHonorsItsHistoryWindowAndHidesAnnualReports() = runTest(dispatcher) {
+        val viewModel = ListeningStatsViewModel(
+            loadSummary = { null },
+            loadReport = { period, _ -> report(period).copy(hasPreviousPeriod = false, partialPeriod = true) },
+            loadYears = { error("No annual capability") },
+            supportsYears = { false },
+        )
+        runCurrent()
+        assertFalse(viewModel.state.value.canGoPrevious)
+        assertFalse(viewModel.state.value.hasYears)
+        assertNull(viewModel.state.value.summaryError)
+        viewModel.selectPeriod(ListeningStatsPeriod.Year)
+        viewModel.previous()
+        assertEquals(ListeningStatsPeriod.Week, viewModel.state.value.period)
+        assertTrue(viewModel.state.value.report!!.partialPeriod)
+    }
+
+    @Test
     fun annualSelectionUsesPublishedYearSummariesWithoutRequestingAReport() = runTest(dispatcher) {
         val requested = mutableListOf<ListeningStatsPeriod>()
         val published = listOf(ListeningStatsYear(2025, 24_360, 64))

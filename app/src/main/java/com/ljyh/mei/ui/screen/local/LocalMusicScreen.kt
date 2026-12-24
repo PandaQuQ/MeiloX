@@ -1,5 +1,7 @@
 package com.ljyh.mei.ui.screen.local
 
+import com.ljyh.mei.R
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.Column
@@ -40,7 +42,7 @@ import com.ljyh.mei.ui.screen.local.component.EmptyLocalMusic
 import com.ljyh.mei.ui.screen.local.component.FolderItem
 import com.ljyh.mei.ui.screen.local.component.ManagementCard
 import com.ljyh.mei.ui.screen.local.component.SectionHeader
-import io.github.neoruaa.glasmio.scaffold.GlasmioPinnedListPage
+import com.ljyh.mei.ui.navigation.MeiloXPinnedListPage
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -68,8 +70,8 @@ fun LocalMusicScreen(
             .sortedBy { it.first }
     }
 
-    GlasmioPinnedListPage(
-        title = "本地音乐",
+    MeiloXPinnedListPage(
+        title = stringResource(R.string.library_local_music),
         onNavigateBack = navController::navigateUp,
         bottomPadding = LocalPlayerAwareWindowInsets.current
             .asPaddingValues()
@@ -100,7 +102,7 @@ fun LocalMusicScreen(
                                 songs = localSongs,
                                 onArtistClick = { name ->
                                     Screen.LocalSongList.navigate(navController) {
-                                        addPath("artist"); addPath(name)
+                                        addPath("artist"); addPath(android.net.Uri.encode(name))
                                     }
                                 }
                             )
@@ -115,7 +117,7 @@ fun LocalMusicScreen(
                                 songs = localSongs,
                                 onAlbumClick = { name ->
                                     Screen.LocalSongList.navigate(navController) {
-                                        addPath("album"); addPath(name)
+                                        addPath("album"); addPath(android.net.Uri.encode(name))
                                     }
                                 }
                             )

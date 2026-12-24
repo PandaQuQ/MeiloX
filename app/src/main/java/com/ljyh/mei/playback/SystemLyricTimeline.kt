@@ -1,6 +1,7 @@
 package com.ljyh.mei.playback
 
 import com.ljyh.mei.data.model.MediaMetadata
+import com.ljyh.mei.data.model.mediaId
 import com.ljyh.mei.ui.model.LyricData
 import com.ljyh.mei.ui.model.LyricSource
 import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeAlignment
@@ -54,7 +55,7 @@ internal fun MediaMetadata.toSystemLyricSong(data: LyricData?): Song {
         )
     }
     return Song(
-        id = id.toString(),
+        id = mediaId,
         name = title,
         artist = artists.joinToString(" / ") { it.name },
         duration = duration.coerceAtLeast(0L),
@@ -62,15 +63,16 @@ internal fun MediaMetadata.toSystemLyricSong(data: LyricData?): Song {
     )
 }
 
-/** Player-owned ColorOS metadata contract; no Bridge broadcasts or extra media session. */
-internal fun Song.toColorOsLyricInfo(packageName: String, generation: Long): String? {
-    val lines = lyrics.orEmpty()
-    val lrc = buildString {
-        lines.forEach { line ->
-            append('[').append(timestamp(line.begin)).append(']')
-            appendLine(singleLine(line.text))
-        }
+internal fun Song.toLineLrc(): String = buildString {
+    lyrics.orEmpty().forEach { line ->
+        append('[').append(timestamp(line.begin)).append(']')
+        appendLine(singleLine(line.text))
     }
+}
+
+/** Player-owned ColorOS metadata contract; no Bridge broadcasts or extra media session. */
+internal fun Song.toColorOsLyricInfo(packageName: String, generation: Long, lrc: String = toLineLrc()): String? {
+    val lines = lyrics.orEmpty()
     val raw = if (lines.any { !it.words.isNullOrEmpty() }) buildString {
         lines.forEach { line ->
             append('[').append(timestamp(line.begin)).append(']')

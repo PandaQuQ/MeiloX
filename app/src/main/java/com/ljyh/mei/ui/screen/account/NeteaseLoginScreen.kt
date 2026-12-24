@@ -1,14 +1,22 @@
 package com.ljyh.mei.ui.screen.account
 
+import com.ljyh.mei.ui.component.sheet.MeiloXSheetFooterLayout
+import com.ljyh.mei.ui.component.MeiloXProgressIndicator
+import com.ljyh.mei.ui.component.sheet.MeiloXBottomSheet
+import io.github.neoruaa.glasmio.ui.GlasmioButtonSize
+import com.ljyh.mei.ui.component.sheet.rememberMeiloXSheetScrollEdge
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import io.github.neoruaa.glasmio.ui.GlasmioSheetToolbarButton
+import io.github.neoruaa.glasmio.ui.GlasmioSheetTopToolbar
+import io.github.neoruaa.glasmio.ui.GlasmioSheetValue
+import com.ljyh.mei.ui.component.sheet.rememberMeiloXSheetDismissal
 import android.annotation.SuppressLint
-import android.view.View
-import android.webkit.CookieManager
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -22,17 +30,15 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
@@ -42,24 +48,19 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.datastore.preferences.core.edit
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
-import com.ljyh.mei.BuildConfig
+import androidx.lifecycle.viewModelScope
 import com.ljyh.mei.R
-import com.ljyh.mei.constants.UserAvatarUrlKey
-import com.ljyh.mei.constants.UserIdKey
-import com.ljyh.mei.constants.UserNicknameKey
-import com.ljyh.mei.data.repository.MeloXRepository
-import com.ljyh.mei.data.network.clearNeteaseAccountSession
-import com.ljyh.mei.data.network.setNeteaseWebSession
+import com.ljyh.mei.source.shared.SharedOnlineRepository
 import io.github.neoruaa.glasmio.ui.GlasmioButton
 import io.github.neoruaa.glasmio.glass.GlassEmphasis
 import io.github.neoruaa.glasmio.glass.GlassSurfaceStyle
 import io.github.neoruaa.glasmio.ui.GlasmioGroupedList
-import io.github.neoruaa.glasmio.ui.GlasmioBottomSheet
-import io.github.neoruaa.glasmio.scaffold.GlasmioPinnedListPage
+import com.ljyh.mei.ui.navigation.meiloxHeaderAction
+import com.ljyh.mei.ui.navigation.MeiloXPinnedListPage
+import com.ljyh.mei.ui.navigation.MeiloXPinnedPage
+import io.github.neoruaa.glasmio.scaffold.glasmioAdaptiveContent
 import io.github.neoruaa.glasmio.ui.GlasmioTextField
 import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.core.LocalGlassColors
@@ -68,16 +69,10 @@ import com.ljyh.mei.ui.local.LocalNavController
 import com.ljyh.mei.ui.local.LocalPlayerAwareWindowInsets
 import com.ljyh.mei.ui.navigation.MeiNavigator
 import com.ljyh.mei.ui.screen.Screen
-import com.ljyh.mei.utils.dataStore
 import dagger.hilt.android.lifecycle.HiltViewModel
-import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withContext
-import kotlin.coroutines.resume
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -90,7 +85,7 @@ fun NeteaseLoginScreen(viewModel: NeteaseLoginViewModel = hiltViewModel()) {
         .asPaddingValues()
         .calculateBottomPadding()
 
-    GlasmioPinnedListPage(
+    MeiloXPinnedListPage(
         title = stringResource(R.string.netease_login),
         subtitle = stringResource(R.string.netease_mobile_login_page_subtitle),
         showsLargeTitle = false,
@@ -123,7 +118,7 @@ fun NeteaseLoginScreen(viewModel: NeteaseLoginViewModel = hiltViewModel()) {
                     )
                 }
                 GlasmioButton(
-                    onClick = { Screen.NeteaseWebLogin.navigate(navController) },
+                    onClick = { Screen.NeteaseWebLogin.navigate(navController) { viewModel.providerId?.let { addQuery("providerId", it) } } },
                     modifier = Modifier.fillMaxWidth(),
                     style = GlassSurfaceStyle.Navigation,
                 ) {
@@ -144,127 +139,63 @@ fun NeteaseLoginScreen(viewModel: NeteaseLoginViewModel = hiltViewModel()) {
             onSubmitPassword = viewModel::loginWithMobilePassword,
             onRequestSmsCode = viewModel::requestMobileSmsCode,
             onSubmitSms = viewModel::loginWithMobileSms,
-            onSubmitUpSms = viewModel::loginWithUpSms,
+            onConfirmPhoneReuse = viewModel::confirmPhoneReuseLogin,
+            onCancelPhoneReuse = viewModel::cancelPhoneReuseLogin,
             onLoginSuccess = navController::finishNeteaseLogin,
         )
     }
 }
 
-@SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun NeteaseWebLoginScreen(viewModel: NeteaseLoginViewModel = hiltViewModel()) {
     val navController = LocalNavController.current
-    var webView by remember { mutableStateOf<WebView?>(null) }
-    var detected by remember { mutableStateOf(false) }
-    var verificationFailed by remember { mutableStateOf(false) }
     var showCookieLoginSheet by remember { mutableStateOf(false) }
-    val cookieLogin = remember(viewModel) { WebCookieLoginPoller() }
-    val cookieManager = remember { CookieManager.getInstance() }
-    val bottomPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues().calculateBottomPadding()
+    var detected by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    var attempt by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    val bottomPadding = LocalPlayerAwareWindowInsets.current.union(WindowInsets.ime)
+        .asPaddingValues().calculateBottomPadding()
 
-    LaunchedEffect(webView, showCookieLoginSheet) {
-        if (webView != null && !detected && !showCookieLoginSheet) {
-            detected = cookieLogin.poll(
-                readMusicU = {
-                    musicUFromCookieHeader(cookieManager.getCookie("https://music.163.com").orEmpty())
-                },
-                verify = { musicU ->
-                    viewModel.loginWithCookie(musicU).also { verificationFailed = !it }
-                },
-            )
-        }
+    LaunchedEffect(viewModel, attempt) {
+        try {
+            viewModel.webLogin()
+            detected = true
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { failed = true }
     }
-
-    Box(Modifier.fillMaxSize()) {
-        GlasmioPinnedListPage(
-            title = stringResource(R.string.netease_web_login),
-            subtitle = stringResource(when {
-                detected -> R.string.netease_login_detected
-                verificationFailed -> R.string.netease_cookie_login_verification_failed
-                else -> R.string.netease_login_waiting
-            }),
-            showsLargeTitle = false,
-            horizontalContentPadding = 0.dp,
-            bottomPadding = bottomPadding,
-            onNavigateBack = navController::navigateUp,
-            actions = {
-                if (detected) {
-                    GlasmioButton(
-                        onClick = navController::finishNeteaseLogin,
-                        emphasis = GlassEmphasis.Prominent,
-                    ) { Text(stringResource(R.string.done)) }
-                }
-            },
-        ) {
-            item(key = "netease-login-webview") {
-                AndroidView(
-                    factory = { currentContext ->
-                        WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
-                        WebView(currentContext).apply {
-                            setLayerType(View.LAYER_TYPE_SOFTWARE, null)
-                            settings.javaScriptEnabled = true
-                            settings.domStorageEnabled = true
-                            settings.userAgentString += " Mei/1.0"
-                            cookieManager.setAcceptCookie(true)
-                            cookieManager.setAcceptThirdPartyCookies(this, true)
-                            webViewClient = WebViewClient()
-                            loadUrl("https://music.163.com/#/login")
-                            webView = this
-                        }
-                    },
-                    modifier = Modifier.fillParentMaxSize(),
-                )
-            }
-        }
-        if (!detected && !showCookieLoginSheet) {
-            GlasmioButton(
-                onClick = {
-                    cookieLogin.pauseForManualLogin()
-                    showCookieLoginSheet = true
-                },
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(
-                        start = 18.dp,
-                        end = 18.dp,
-                        bottom = bottomPadding + 12.dp,
-                    )
-                    .fillMaxWidth(),
+    MeiloXPinnedPage(
+        title = stringResource(R.string.netease_web_login),
+        bottomPadding = bottomPadding,
+        onNavigateBack = navController::navigateUp,
+        actions = {
+            if (detected) listOf(meiloxHeaderAction("done", stringResource(R.string.done), navController::finishNeteaseLogin) {
+                Text(stringResource(R.string.done), color = LocalGlassColors.current.accent)
+            }) else emptyList()
+        },
+    ) { padding ->
+        Box(Modifier.fillMaxSize().padding(padding)) {
+            if (!detected && !failed) MeiloXProgressIndicator(Modifier.align(Alignment.Center))
+            if (failed) GlasmioButton(
+                onClick = { failed = false; attempt++ },
+                modifier = Modifier.align(Alignment.Center),
+            ) { Text(stringResource(R.string.retry)) }
+            if (!detected) GlasmioButton(
+                onClick = { showCookieLoginSheet = true },
+                modifier = Modifier.align(Alignment.BottomCenter)
+                    .padding(horizontal = 18.dp, vertical = 12.dp).fillMaxWidth(),
                 style = GlassSurfaceStyle.Navigation,
             ) {
                 SfIcon("key", null, size = 19.dp)
                 Spacer(Modifier.width(8.dp))
-                Text(
-                    stringResource(R.string.netease_cookie_login),
-                    fontWeight = FontWeight.SemiBold,
-                )
+                Text(stringResource(R.string.netease_cookie_login), fontWeight = FontWeight.SemiBold)
             }
         }
     }
-    if (showCookieLoginSheet) {
-        NeteaseCookieLoginSheet(
-            onDismiss = {
-                cookieLogin.resumeWebLogin()
-                showCookieLoginSheet = false
-            },
-            onSubmit = { musicU -> cookieLogin.loginManually(musicU, viewModel::loginWithCookie) },
-            onLoginSuccess = {
-                showCookieLoginSheet = false
-                detected = true
-                navController.finishNeteaseLogin()
-            },
-        )
-    }
-    DisposableEffect(Unit) {
-        onDispose {
-            webView?.apply {
-                stopLoading()
-                webViewClient = WebViewClient()
-                destroy()
-            }
-            webView = null
-        }
-    }
+    if (showCookieLoginSheet) NeteaseCookieLoginSheet(
+        onDismiss = { showCookieLoginSheet = false },
+        onSubmit = viewModel::loginWithCookie,
+        onLoginSuccess = { showCookieLoginSheet = false; detected = true; navController.finishNeteaseLogin() },
+    )
 }
 
 internal fun MeiNavigator.finishNeteaseLogin() {
@@ -283,7 +214,12 @@ private fun NeteaseCookieLoginSheet(
     var isSubmitting by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
-    val colors = LocalGlassColors.current
+    val dismissal = rememberMeiloXSheetDismissal(
+        onDismiss,
+        confirmValueChange = { !isSubmitting || it != GlasmioSheetValue.Hidden },
+    )
+    val scrollState = rememberScrollState()
+    val scrollProgress = rememberMeiloXSheetScrollEdge(scrollState)
     val invalidFormatMessage = stringResource(R.string.netease_cookie_login_invalid_format)
     val verificationFailedMessage = stringResource(R.string.netease_cookie_login_verification_failed)
 
@@ -304,7 +240,8 @@ private fun NeteaseCookieLoginSheet(
         scope.launch {
             isSubmitting = true
             if (onSubmit(normalizedValue)) {
-                onLoginSuccess()
+                isSubmitting = false
+                dismissal.requestDismiss(onLoginSuccess)
             } else {
                 errorMessage = verificationFailedMessage
                 isSubmitting = false
@@ -312,108 +249,37 @@ private fun NeteaseCookieLoginSheet(
         }
     }
 
-    GlasmioBottomSheet(
-        onDismissRequest = { if (!isSubmitting) onDismiss() },
+    MeiloXBottomSheet(
+        onDismissRequest = dismissal::onDismissed,
+        sheetState = dismissal.state,
+        skipPartiallyExpanded = false,
+        fitContent = false,
+        title = stringResource(R.string.netease_cookie_login),
         contentWindowInsets = { WindowInsets.statusBars.union(WindowInsets.ime) },
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 22.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Text(
-                text = stringResource(R.string.netease_cookie_login),
-                style = IosTypography.title2,
-                fontWeight = FontWeight.Bold,
-            )
-
-            GlasmioGroupedList {
-                GlasmioTextField(
-                    value = cookieValue,
-                    onValueChange = {
-                        cookieValue = it
-                        errorMessage = null
-                    },
-                    placeholder = stringResource(R.string.netease_cookie_login_placeholder),
+        topBarBlurProgress = scrollProgress,
+        topBar = {
+            GlasmioSheetTopToolbar(stringResource(R.string.netease_cookie_login), actions = {
+                GlasmioSheetToolbarButton(
+                    onClick = { dismissal.requestDismiss() },
                     enabled = !isSubmitting,
-                    keyboardOptions = KeyboardOptions(
-                        capitalization = KeyboardCapitalization.None,
-                        autoCorrectEnabled = false,
-                        keyboardType = KeyboardType.Ascii,
-                        imeAction = ImeAction.Done,
-                    ),
-                    keyboardActions = KeyboardActions(onDone = { submit() }),
-                    trailing = {
-                        if (cookieValue.isNotEmpty() && !isSubmitting) {
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clickable { cookieValue = "" },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                SfIcon(
-                                    "xmark.circle",
-                                    stringResource(R.string.clear),
-                                    size = 18.dp,
-                                    tint = colors.secondaryContent,
-                                )
-                            }
-                        }
-                    },
-                )
-            }
-
-            GlasmioGroupedList {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = stringResource(R.string.netease_cookie_login_tip_title),
-                        style = IosTypography.headline,
-                    )
-                    Text(
-                        text = stringResource(R.string.netease_cookie_login_tip_value),
-                        style = IosTypography.subheadline,
-                        color = colors.secondaryContent,
-                    )
-                    Text(
-                        text = stringResource(R.string.netease_cookie_login_tip_excluded),
-                        style = IosTypography.subheadline,
-                        color = colors.secondaryContent,
-                    )
-                    Text(
-                        text = stringResource(R.string.netease_cookie_login_tip_get),
-                        style = IosTypography.subheadline,
-                        color = colors.secondaryContent,
-                    )
-                }
-            }
-
-            errorMessage?.let {
-                Text(
-                    text = it,
-                    style = IosTypography.subheadline,
-                    color = colors.destructive,
-                    modifier = Modifier.padding(horizontal = 4.dp),
-                )
-            }
-
+                ) { SfIcon("xmark", stringResource(R.string.cancel)) }
+            })
+        },
+    ) {
+        val colors = LocalGlassColors.current
+        MeiloXSheetFooterLayout(footer = {
             GlasmioButton(
                 onClick = submit,
                 modifier = Modifier.fillMaxWidth(),
+                size = GlasmioButtonSize.Large,
                 style = GlassSurfaceStyle.Navigation,
                 enabled = cookieValue.isNotBlank() && !isSubmitting,
                 emphasis = GlassEmphasis.Prominent,
             ) {
                 if (isSubmitting) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
+                    MeiloXProgressIndicator(
+                        size = 18.dp,
                         color = LocalContentColor.current,
-                        strokeWidth = 2.dp,
                     )
                     Spacer(Modifier.width(8.dp))
                 }
@@ -425,15 +291,103 @@ private fun NeteaseCookieLoginSheet(
                     fontWeight = FontWeight.SemiBold,
                 )
             }
+        }) { padding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(scrollState)
+                    .padding(padding),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                GlasmioGroupedList {
+                    GlasmioTextField(
+                        value = cookieValue,
+                        onValueChange = {
+                            cookieValue = it
+                            errorMessage = null
+                        },
+                        placeholder = stringResource(R.string.netease_cookie_login_placeholder),
+                        enabled = !isSubmitting,
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.None,
+                            autoCorrectEnabled = false,
+                            keyboardType = KeyboardType.Ascii,
+                            imeAction = ImeAction.Done,
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { submit() }),
+                        trailing = {
+                            if (cookieValue.isNotEmpty() && !isSubmitting) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clickable { cookieValue = "" },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    SfIcon(
+                                        "xmark.circle",
+                                        stringResource(R.string.clear),
+                                        size = 18.dp,
+                                        tint = colors.secondaryContent,
+                                    )
+                                }
+                            }
+                        },
+                    )
+                }
+
+                GlasmioGroupedList {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.netease_cookie_login_tip_title),
+                            style = IosTypography.headline,
+                        )
+                        Text(
+                            text = stringResource(R.string.netease_cookie_login_tip_value),
+                            style = IosTypography.subheadline,
+                            color = colors.secondaryContent,
+                        )
+                        Text(
+                            text = stringResource(R.string.netease_cookie_login_tip_excluded),
+                            style = IosTypography.subheadline,
+                            color = colors.secondaryContent,
+                        )
+                        Text(
+                            text = stringResource(R.string.netease_cookie_login_tip_get),
+                            style = IosTypography.subheadline,
+                            color = colors.secondaryContent,
+                        )
+                    }
+                }
+
+                errorMessage?.let {
+                    Text(
+                        text = it,
+                        style = IosTypography.subheadline,
+                        color = colors.destructive,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                }
+
+            }
         }
     }
 }
 
 @HiltViewModel
 class NeteaseLoginViewModel @Inject constructor(
-    @ApplicationContext private val context: android.content.Context,
-    private val repository: MeloXRepository,
+    onlineRepository: SharedOnlineRepository,
+    savedStateHandle: androidx.lifecycle.SavedStateHandle,
 ) : ViewModel() {
+    private val repository = onlineRepository.screen("source-login", savedStateHandle["providerId"])
+    val providerId: String? get() = repository.providerId
+    init { viewModelScope.launch { runCatching { repository.features() } } }
+    suspend fun webLogin() = repository.webLogin()
+
     suspend fun loginWithMobilePassword(
         phone: String,
         countryCode: String,
@@ -446,8 +400,9 @@ class NeteaseLoginViewModel @Inject constructor(
         activity: android.app.Activity,
         phone: String,
         countryCode: String,
-    ) {
-        repository.requestMobileSmsCode(activity, phone, countryCode)
+    ): Boolean {
+        val authenticated = repository.requestMobileSmsCode(phone, countryCode)
+        return authenticated
     }
 
     suspend fun loginWithMobileSms(
@@ -458,38 +413,16 @@ class NeteaseLoginViewModel @Inject constructor(
         repository.loginWithMobileSms(phone, countryCode, code)
     }
 
-    suspend fun loginWithUpSms(challenge: com.ljyh.mei.data.network.NeteaseUrsUpSmsChallenge) {
-        repository.loginWithUpSms(challenge)
+    suspend fun confirmPhoneReuseLogin(challengeId: String) {
+        repository.confirmPhoneReuseLogin(challengeId)
     }
 
-    suspend fun loginWithCookie(musicU: String): Boolean {
-        val profile = try {
-            repository.accountProfile(webCookie = musicU)
-        } catch (error: CancellationException) {
-            throw error
-        } catch (_: Exception) {
-            return false
-        }
-        currentCoroutineContext().ensureActive()
-        context.dataStore.edit { preferences ->
-            currentCoroutineContext().ensureActive()
-            preferences.setNeteaseWebSession(musicU)
-            preferences[UserIdKey] = profile.id.toString()
-            preferences[UserNicknameKey] = profile.nickname
-            if (profile.avatarUrl == null) preferences.remove(UserAvatarUrlKey)
-            else preferences[UserAvatarUrlKey] = profile.avatarUrl
-        }
-        return true
+    fun cancelPhoneReuseLogin(challengeId: String) {
+        viewModelScope.launch { repository.cancelPhoneReuseLogin(challengeId) }
     }
-}
 
-suspend fun logoutNetease(context: android.content.Context) {
-    withContext(Dispatchers.Main) {
-        suspendCancellableCoroutine { continuation ->
-            CookieManager.getInstance().removeAllCookies {
-                if (continuation.isActive) continuation.resume(Unit)
-            }
-        }
-    }
-    context.dataStore.edit { it.clearNeteaseAccountSession() }
+    suspend fun loginWithCookie(musicU: String): Boolean = try {
+        repository.importCookie(musicU)
+    } catch (cancelled: CancellationException) { throw cancelled }
+    catch (_: Exception) { false }
 }

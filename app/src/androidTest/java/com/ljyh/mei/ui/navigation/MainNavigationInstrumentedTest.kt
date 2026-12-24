@@ -1,34 +1,81 @@
 package com.ljyh.mei.ui.navigation
 
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.test.swipe
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.navigation3.runtime.NavEntry
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import com.ljyh.mei.MainActivity
+import com.ljyh.mei.PlayerPageHost
 import com.ljyh.mei.R
 import com.ljyh.mei.constants.AllowConcurrentPlaybackKey
 import com.ljyh.mei.constants.CloudMusicEnabledKey
 import com.ljyh.mei.constants.CloudMusicTabEnabledKey
-import com.ljyh.mei.constants.CookieKey
 import com.ljyh.mei.constants.DownloadsEnabledKey
 import com.ljyh.mei.constants.DownloadsTabEnabledKey
 import com.ljyh.mei.constants.FindMusicTabEnabledKey
@@ -42,16 +89,34 @@ import com.ljyh.mei.constants.ListeningHistoryEnabledKey
 import com.ljyh.mei.constants.ListeningHistoryTabEnabledKey
 import com.ljyh.mei.constants.PodcastsEnabledKey
 import com.ljyh.mei.constants.PodcastsTabEnabledKey
-import com.ljyh.mei.constants.UserAvatarUrlKey
-import com.ljyh.mei.constants.UserNicknameKey
+import com.ljyh.mei.source.api.ProviderIds
+import com.ljyh.mei.ui.component.sourceProfileFeatureScreen
+import com.ljyh.mei.ui.screen.source.SourceProfileState
+import com.ljyh.mei.ui.screen.source.SourceProfileViewModel
 import com.ljyh.mei.ui.screen.Index
+import com.ljyh.mei.ui.screen.Screen
+import com.ljyh.mei.ui.screen.about.StartupUpdate
+import com.ljyh.mei.ui.screen.about.StartupUpdateViewModel
 import com.ljyh.mei.utils.dataStore
+import io.github.neoruaa.glasmio.core.swipeBackExcluded
+import io.github.neoruaa.glasmio.scaffold.GlasmioOverscrollHost
+import io.github.neoruaa.glasmio.scaffold.navigation.GlasmioNavDisplay
+import io.github.neoruaa.glasmio.scaffold.navigation.GlasmioNavHeaderMotion
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Rule
 import org.junit.Test
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.runner.RunWith
+import kotlin.math.abs
 
 /** Exercises retained navigation entries and restores every preference changed by the tests. */
 @RunWith(AndroidJUnit4::class)
@@ -68,14 +133,387 @@ class MainNavigationInstrumentedTest {
     private val contentKeys = listOf(
         PodcastsEnabledKey, DownloadsEnabledKey, CloudMusicEnabledKey, ListeningHistoryEnabledKey,
     )
-    private var avatarDescription = ""
+    private lateinit var sourceProfile: SourceProfileViewModel
+    private val profileAction: SemanticsMatcher
+        get() = hasContentDescription(sourceProfile.state.value.let { it.account?.displayName ?: it.providerName.ifBlank { text(R.string.settings_account) } }) and
+            hasClickAction()
+
+    @Test
+    fun installedLinkFiltersOnlyClaimSupportedMusicPages() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        fun handles(url: String) = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            .addCategory(Intent.CATEGORY_BROWSABLE).setPackage(context.packageName)
+            .resolveActivity(context.packageManager)?.className == MainActivity::class.java.name
+        for (kind in listOf("song", "playlist", "album", "artist")) {
+            assertTrue(handles("https://music.163.com/$kind?id=1"))
+            assertTrue(handles("http://y.music.163.com/m/$kind/?id=2"))
+            if (Build.VERSION.SDK_INT >= 35) assertTrue(handles("https://music.163.com/#/$kind?id=3"))
+        }
+        assertTrue(handles("https://st.music.163.com/listen-together/share?roomId=one&inviterId=2"))
+        for (url in listOf("https://music.163.com/", "https://music.163.com/user/home?id=1",
+            "https://music.163.com/st/platform/bind", "https://y.music.163.com/m/mv?id=1",
+            "https://music.163.com/#/user/binding", "https://music.163.com/user/#/song?id=1",
+            "https://st.music.163.com/g/device", "https://st.music.163.com/listen-together-news")) {
+            assertTrue(url, !handles(url))
+        }
+    }
+
+    @Test
+    fun anotherInvitationUpdatesTheVisibleRoomLinkWithoutStackingPages() {
+        fun invitation(room: String) = "https://st.music.163.com/listen-together/share?roomId=$room&inviterId=42"
+        fun awaitInvitation(url: String) {
+            val field = hasSetTextAction() and hasText(url)
+            compose.waitUntil(15_000) { exists(field, unmerged = true) }
+            compose.onNode(field, useUnmergedTree = true).assertIsDisplayed()
+        }
+        for (room in listOf("first", "second")) {
+            val url = invitation(room)
+            compose.activityRule.scenario.onActivity { activity ->
+                activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).setPackage(activity.packageName))
+            }
+            awaitInvitation(url)
+        }
+        compose.activityRule.scenario.recreate()
+        awaitInvitation(invitation("second"))
+        compose.onNodeWithContentDescription(text(R.string.navigation_back)).performClick()
+        compose.waitUntil(10_000) { !exists(page(Screen.ListenTogether.route), unmerged = true) }
+    }
+
+    @Test
+    fun listTitleHandoffUsesBothThresholdsAndCompactOnlyStartsVisible() {
+        val showsLargeTitle = mutableStateOf(true)
+        lateinit var titleProgress: State<Float>
+        lateinit var listState: LazyListState
+        lateinit var scope: CoroutineScope
+        compose.runOnUiThread {
+            compose.activity.setContent {
+                listState = rememberLazyListState()
+                scope = rememberCoroutineScope()
+                titleProgress = rememberMeiloXTitleCollapseState(listState, showsLargeTitle.value)
+                LazyColumn(state = listState) {
+                    item { Box(Modifier.fillMaxWidth().height(160.dp)) }
+                    items(30) { Box(Modifier.fillMaxWidth().height(56.dp)) }
+                }
+            }
+        }
+        compose.waitForIdle()
+        val density = compose.activity.resources.displayMetrics.density
+        fun assertProgressAt(offset: Int, expected: Float) {
+            compose.runOnIdle { scope.launch { listState.scrollToItem(0, (offset * density).toInt()) } }
+            compose.runOnIdle { assertEquals(expected, titleProgress.value, .001f) }
+        }
+
+        assertProgressAt(40, 0f)
+        assertProgressAt(60, 1f)
+        assertProgressAt(40, 1f)
+        assertProgressAt(20, 0f)
+        compose.runOnIdle { showsLargeTitle.value = false }
+        compose.runOnIdle { assertEquals(1f, titleProgress.value, .001f) }
+    }
+
+    @Test
+    fun backHistoryKeepsTapBehaviorAndPopsDirectlyToAnAncestor() = withNavigationPreferences {
+        assumeTrue(SupportsNavigationBackHistory)
+        openTab(Index.Settings)
+        clickListItem(Screen.Setting.route, R.string.general_settings)
+        clickListItem(Screen.GeneralSettings.route, R.string.mcp_title)
+        val back = compose.onNodeWithContentDescription(text(R.string.navigation_back))
+        back.performClick()
+        compose.onNode(page(Screen.GeneralSettings.route), useUnmergedTree = true).assertIsDisplayed()
+
+        clickListItem(Screen.GeneralSettings.route, R.string.mcp_title)
+        back.performTouchInput { longClick() }
+        val parent = hasText(text(R.string.general_settings)) and hasClickAction()
+        val root = hasText(text(R.string.settings)) and hasClickAction()
+        compose.waitUntil(5_000) { exists(parent) && exists(root) }
+        compose.onNode(root).performClick()
+
+        assertDestinationChrome(Index.Settings, topLevel = true)
+        compose.onNode(page(Screen.GeneralSettings.route), useUnmergedTree = true).assertDoesNotExist()
+        compose.onNode(page(Screen.LocalMcpSettings.route), useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun centerSwipesCancelAndPopOnlyPushedPages() = withNavigationPreferences {
+        openTab(Index.Settings)
+        clickListItem(Index.Settings.route, R.string.general_settings)
+        compose.waitForIdle()
+        val page = compose.onNodeWithTag("MeiloXPage:${Screen.GeneralSettings.route}", useUnmergedTree = true)
+        val rtl = compose.activity.resources.configuration.layoutDirection == android.view.View.LAYOUT_DIRECTION_RTL
+        val startFraction = if (rtl) .68f else .32f
+        val middleFraction = if (rtl) .38f else .62f
+        val endFraction = if (rtl) .08f else .92f
+        page.assertIsDisplayed()
+        page.performTouchInput {
+            val start = Offset(width * startFraction, height * .26f)
+            val turnaround = Offset(width * middleFraction, start.y)
+            down(start)
+            repeat(10) { step ->
+                val fraction = (step + 1) / 10f
+                moveTo(Offset(start.x + (turnaround.x - start.x) * fraction, start.y), delayMillis = 20)
+            }
+            repeat(15) { step ->
+                val fraction = (step + 1) / 15f
+                moveTo(Offset(turnaround.x + (start.x - turnaround.x) * fraction, start.y), delayMillis = 20)
+            }
+            up()
+        }
+        compose.waitForIdle()
+        page.assertIsDisplayed()
+        val density = compose.activity.resources.displayMetrics.density
+        assertEquals("A cancelled drag returns the current page to its resting frame", 0f,
+            page.fetchSemanticsNode().boundsInRoot.left, density)
+        page.performTouchInput {
+            swipe(Offset(width * startFraction, height * .26f), Offset(width * endFraction, height * .26f), 600)
+        }
+        assertDestinationChrome(Index.Settings, topLevel = true)
+        val settingsRow = compose.onNode(hasText(text(R.string.general_settings)) and hasClickAction())
+        settingsRow.performTouchInput {
+            swipe(Offset(width * startFraction, center.y), Offset(width * endFraction, center.y), 600)
+        }
+        assertDestinationChrome(Index.Settings, topLevel = true)
+        settingsRow.performClick()
+        page.assertIsDisplayed()
+    }
+
+    @Test
+    fun rtlCenterSwipeRespectsHorizontalExclusionsAtBothScrollBoundaries() {
+        val stack = mutableStateListOf("root", "detail")
+        val motion = GlasmioNavHeaderMotion("detail")
+        val scroll = ScrollState(0)
+        compose.runOnUiThread {
+            compose.activity.setContent {
+                MaterialTheme {
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                        GlasmioNavDisplay(
+                            backStack = stack,
+                            motion = motion,
+                            modifier = Modifier.fillMaxSize(),
+                            onBack = { stack.removeAt(stack.lastIndex) },
+                        ) { key ->
+                            NavEntry(key = key, contentKey = key) {
+                                Column(Modifier.fillMaxSize().background(Color.White).testTag("swipe:$key")) {
+                                    if (key == "detail") {
+                                        Row(Modifier.fillMaxWidth().height(96.dp)
+                                            .testTag("horizontal-swipe-content")
+                                            .swipeBackExcluded().horizontalScroll(scroll)) {
+                                            repeat(8) { Text("Item $it", Modifier.width(160.dp)) }
+                                        }
+                                    }
+                                    Box(Modifier.fillMaxWidth().weight(1f).testTag("plain-swipe-content")) {
+                                        Text(key)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        assertTrue("The fixture contains actual horizontal scroll range", scroll.maxValue > 0)
+        for (end in listOf(false, true)) {
+            compose.runOnIdle {
+                scroll.dispatchRawDelta(if (end) scroll.maxValue.toFloat() else -scroll.value.toFloat())
+            }
+            compose.onNodeWithTag("horizontal-swipe-content").performTouchInput {
+                swipe(Offset(width * .75f, center.y), Offset(width * .1f, center.y), 600)
+            }
+            compose.waitForIdle()
+            assertEquals("A horizontal surface keeps the page at either scroll boundary", listOf("root", "detail"), stack.toList())
+        }
+        compose.onNodeWithTag("plain-swipe-content").performTouchInput {
+            swipe(Offset(width * .75f, height * .35f), Offset(width * .1f, height * .35f), 600)
+        }
+        compose.waitForIdle()
+        assertEquals("RTL content returns with the logical back direction", listOf("root"), stack.toList())
+    }
+
+    @Test
+    fun coveringThePageMidDragReleasesTheListWithoutResettingIt() {
+        val visible = mutableStateOf(true)
+        val transitioning = mutableStateOf(true)
+        val list = LazyListState()
+        compose.runOnUiThread {
+            compose.activity.setContent {
+                PlayerPageHost(visible, transitioning) {
+                    GlasmioOverscrollHost {
+                        LazyColumn(Modifier.fillMaxSize(), state = list) {
+                            items(100) { Box(Modifier.fillMaxWidth().height(56.dp)) }
+                        }
+                    }
+                }
+            }
+        }
+        val page = compose.onRoot()
+        page.performTouchInput {
+            down(center)
+            moveBy(Offset(0f, -height * .25f))
+        }
+        val position = compose.runOnIdle {
+            assertTrue(list.isScrollInProgress && list.canScrollBackward && list.canScrollForward)
+            visible.value = false
+            transitioning.value = false
+            list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset
+        }
+        compose.waitForIdle()
+        page.performTouchInput { up() }
+        compose.runOnIdle {
+            assertTrue("The hidden page must release the active drag", !list.isScrollInProgress)
+            visible.value = true
+        }
+        compose.runOnIdle { assertEquals(position, list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset) }
+        page.performTouchInput { swipeUp(durationMillis = 600) }
+        compose.runOnIdle { assertTrue(list.firstVisibleItemIndex > position.first) }
+    }
+
+    @Test
+    fun reverseScrollingRevealsNavigationBeforeThePageReachesItsTop() = withNavigationPreferences {
+        openTab(Index.Settings)
+        setPreference(KeepBottomBarExpandedKey, false)
+        compose.waitForIdle()
+        val pageTag = "MeiloXPage:${Index.Settings.route}"
+        val list = compose.onNode(hasScrollToNodeAction() and hasAnyAncestor(hasTestTag(pageTag)))
+        val homeTab = navigationTab(Index.Home)
+        val landscape = hasDescription(R.string.show_sidebar)
+        list.performTouchInput { swipeUp(durationMillis = 700L) }
+        if (landscape) {
+            compose.onNode(homeTab).assertIsDisplayed()
+        } else {
+            compose.waitUntil(10_000) { !exists(homeTab) }
+        }
+        val range = list.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange]
+        assertTrue("The reverse gesture starts inside the page", range.value() > 0f)
+        list.performTouchInput {
+            swipe(start = center.copy(y = height * .35f), end = center.copy(y = height * .6f), durationMillis = 700L)
+        }
+        compose.waitUntil(10_000) {
+            compose.onAllNodes(homeTab).fetchSemanticsNodes().isNotEmpty()
+        }
+        assertTrue("Navigation must return before a top-boundary refresh", range.value() > 0f)
+    }
+
+    @Test
+    fun profileActionOpensTheSelectedSourcesAccountEntry() = withNavigationPreferences {
+        val profile = resolvedProfile()
+        if (profile.providerId == ProviderIds.LOCAL) {
+            compose.onNode(profileAction).assertIsNotEnabled()
+            return@withNavigationPreferences
+        }
+        val providerId = android.net.Uri.encode(profile.providerId)
+        val screen = sourceProfileFeatureScreen(profile)
+        val route = if (screen != null) "${screen.route}?providerId=$providerId"
+            else "${Screen.SourceAccount.route}/$providerId"
+        compose.onNode(profileAction).performClick()
+        val entry = hasTestTag("MeiloXPage:$route")
+        compose.waitUntil(10_000) { exists(entry, unmerged = true) }
+        compose.onNode(entry, useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithContentDescription(text(R.string.navigation_back)).performClick()
+        assertDestinationChrome(Index.Home, topLevel = true)
+    }
+
+    @Test
+    fun accountWebPagesUseTheSharedHeaderAndPlayerSafeArea() = withNavigationPreferences {
+        val profile = resolvedProfile()
+        assumeTrue("Requires a signed-in NetEase account with an account security page",
+            profile.providerId == ProviderIds.NETEASE && profile.account != null &&
+                "account/home" in profile.featureRoutes && "account/security" in profile.featureRoutes)
+        compose.onNode(profileAction).performClick()
+        compose.waitUntil(10_000) { exists(page(Screen.AccountHome.route), unmerged = true) }
+        compose.onNodeWithText(text(R.string.netease_musician)).assertDoesNotExist()
+        compose.onNodeWithText(text(R.string.account_security)).assertDoesNotExist()
+        compose.onNodeWithContentDescription(text(R.string.navigation_back)).performClick()
+        openTab(Index.Settings)
+        clickListItem(Screen.Setting.route, R.string.account_security)
+        clickListItem(Screen.AccountSecurity.route, R.string.account_login_protection)
+        val page = "MeiloXPage:${Screen.AccountWeb.route}/LoginProtection?providerId=${profile.providerId}"
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithTag(page, useUnmergedTree = true)
+                .fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
+        }
+        compose.waitForIdle()
+        compose.onAllNodesWithContentDescription(text(R.string.navigation_back)).assertCountEquals(1)
+        compose.onNodeWithContentDescription(text(R.string.refresh)).assertIsDisplayed()
+        val back = compose.onNodeWithContentDescription(text(R.string.navigation_back))
+        back.assert(!hasAnyAncestor(hasTestTag(page)))
+        val backBottom = back.fetchSemanticsNode().boundsInRoot.bottom
+        val mini = compose.onAllNodesWithTag("MeiloXMiniPlayerSurface", useUnmergedTree = true)
+            .fetchSemanticsNodes().firstOrNull()?.boundsInRoot
+        val density = compose.activity.resources.displayMetrics.density
+        fun findBrowser(view: android.view.View): android.webkit.WebView? {
+            if (view is android.webkit.WebView) return view
+            if (view is android.view.ViewGroup) {
+                for (index in 0 until view.childCount) {
+                    findBrowser(view.getChildAt(index))?.let { return it }
+                }
+            }
+            return null
+        }
+        compose.waitUntil(10_000) {
+            var hosted = false
+            compose.runOnUiThread { hosted = findBrowser(compose.activity.window.decorView) != null }
+            hosted
+        }
+        compose.runOnIdle {
+            val browser = requireNotNull(findBrowser(compose.activity.window.decorView)) {
+                "The WebView must belong to the page host, not a separate dialog"
+            }
+            val location = IntArray(2)
+            browser.getLocationInWindow(location)
+            assertTrue("Web content starts below the shared header", location[1] >= backBottom - density)
+            mini?.let {
+                assertTrue("Web content stays above the mini player", location[1] + browser.height <= it.top + density)
+            }
+        }
+    }
+
+    @Test
+    fun startupPluginUpdateSurvivesRecreationAndOpensMarketOnce() {
+        assumeTrue(
+            "Run on an isolated install with an older market source and the current stable app",
+            InstrumentationRegistry.getArguments().getString("startupPluginUpdateLive") == "true",
+        )
+        fun awaitDisplayed(matcher: SemanticsMatcher, timeoutMillis: Long = 10_000L) {
+            compose.waitUntil(timeoutMillis) {
+                compose.onAllNodes(matcher, useUnmergedTree = true)
+                    .fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
+            }
+            compose.onNode(matcher, useUnmergedTree = true).assertIsDisplayed()
+        }
+        val title = hasText(text(R.string.source_updates_title))
+        awaitDisplayed(title, timeoutMillis = 120_000L)
+        val retained = compose.runOnIdle { ViewModelProvider(compose.activity)[StartupUpdateViewModel::class.java] }
+        val update = retained.pending.value as StartupUpdate.Plugins
+        assertTrue(update.updates.any { !it.automaticallyUpdated })
+
+        compose.activityRule.scenario.recreate()
+
+        awaitDisplayed(title)
+        compose.runOnIdle {
+            assertSame(retained, ViewModelProvider(compose.activity)[StartupUpdateViewModel::class.java])
+            assertEquals(update, retained.pending.value)
+        }
+        compose.onNodeWithText(text(R.string.source_updates_view)).performClick()
+        val marketPage = hasTestTag("MeiloXPage:${Screen.SourceMarket.route}")
+        awaitDisplayed(marketPage)
+        assertNull(retained.pending.value)
+
+        compose.activityRule.scenario.recreate()
+
+        awaitDisplayed(marketPage)
+        compose.onNode(title, useUnmergedTree = true).assertDoesNotExist()
+        compose.runOnIdle {
+            assertSame(retained, ViewModelProvider(compose.activity)[StartupUpdateViewModel::class.java])
+            assertNull(retained.pending.value)
+        }
+    }
 
     @Test
     fun concurrentPlaybackSettingPersistsAcrossRecreation() = withNavigationPreferences {
         setPreference(AllowConcurrentPlaybackKey, false)
         openTab(Index.Settings)
-        compose.onNodeWithText(text(R.string.settings_playback)).performClick()
-        compose.onNodeWithText(text(R.string.allow_concurrent_playback)).performClick()
+        clickListItem(Index.Settings.route, R.string.settings_playback)
+        clickListItem(Screen.PlaySettings.route, R.string.allow_concurrent_playback)
         compose.waitUntil(5_000) {
             runBlocking(Dispatchers.IO) {
                 compose.activity.dataStore.data.first()[AllowConcurrentPlaybackKey] == true
@@ -131,13 +569,7 @@ class MainNavigationInstrumentedTest {
     @Test
     fun podcastsOpenedFromSearchRemainSecondaryAfterRecreation() = withNavigationPreferences {
         compose.onNodeWithContentDescription(text(R.string.app_tab_search)).performClick()
-        compose.onNode(
-            hasScrollToNodeAction() and
-                SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange),
-        ).performScrollToNode(hasText(text(R.string.search_category_podcasts)))
-        // The IME can still be moving after scrolling; invoke the destination action directly.
-        compose.onNodeWithText(text(R.string.search_category_podcasts))
-            .performSemanticsAction(SemanticsActions.OnClick) { it() }
+        clickListItem(Index.Search.route, R.string.search_category_podcasts)
         assertDestinationChrome(Index.Podcasts, topLevel = false)
 
         compose.activityRule.scenario.recreate()
@@ -147,15 +579,119 @@ class MainNavigationInstrumentedTest {
         compose.onNode(hasSetTextAction()).assertIsDisplayed()
     }
 
+    @Test
+    fun closingSearchRootRestoresThePreviousTabsDetailAfterRecreation() = withNavigationPreferences {
+        openTab(Index.Settings)
+        clickListItem(Index.Settings.route, R.string.general_settings)
+        val detail = compose.onNodeWithTag("MeiloXPage:${Screen.GeneralSettings.route}", useUnmergedTree = true)
+        detail.assertIsDisplayed()
+
+        compose.onNodeWithContentDescription(text(R.string.app_tab_search)).performClick()
+        compose.onNode(hasSetTextAction()).assertIsDisplayed()
+        compose.onNodeWithContentDescription(text(R.string.navigation_back)).assertDoesNotExist()
+
+        compose.activityRule.scenario.recreate()
+        compose.onNode(hasSetTextAction()).assertIsDisplayed()
+        compose.onNodeWithContentDescription(text(R.string.cancel)).performClick()
+        detail.assertIsDisplayed()
+    }
+
+    @Test
+    fun tappingTabsRestoresTheirDetailStacksAndReselectionReturnsToRoot() = withNavigationPreferences {
+        openTab(Index.Settings)
+        clickListItem(Index.Settings.route, R.string.general_settings)
+        val detail = compose.onNodeWithTag("MeiloXPage:${Screen.GeneralSettings.route}", useUnmergedTree = true)
+        detail.assertIsDisplayed()
+        openTab(Index.Home)
+        assertDestinationChrome(Index.Home, topLevel = true)
+
+        compose.activityRule.scenario.recreate()
+        openTab(Index.Settings)
+        detail.assertIsDisplayed()
+        compose.onNodeWithContentDescription(text(R.string.app_tab_search)).assertIsDisplayed()
+
+        openTab(Index.Settings)
+        assertDestinationChrome(Index.Settings, topLevel = true)
+        detail.assertDoesNotExist()
+    }
+
+    @Test
+    fun settingsTitlesFollowTheirPagesWhileBackButtonRemainsShared() = withNavigationPreferences {
+        openTab(Index.Settings)
+        val settingsPage = "MeiloXPage:${Screen.Setting.route}"
+        val appearancePage = "MeiloXPage:${Screen.AppearanceSettings.route}"
+        val settingsTitle = "MeiloXPageTitle:${Screen.Setting.route}"
+        val appearanceTitle = "MeiloXPageTitle:${Screen.AppearanceSettings.route}"
+        val hasSidebar = hasDescription(R.string.show_sidebar)
+        if (hasSidebar) {
+            compose.onNodeWithTag(settingsTitle, useUnmergedTree = true).assertDoesNotExist()
+            compose.onNodeWithContentDescription(text(R.string.show_sidebar)).performClick()
+        }
+        compose.waitUntil(10_000) { exists(hasTestTag(settingsTitle), unmerged = true) }
+        compose.onNode(hasScrollToNodeAction() and hasAnyAncestor(hasTestTag(settingsPage)))
+            .performScrollToNode(hasText(text(R.string.settings_appearance)))
+        compose.onAllNodes(profileAction).assertCountEquals(1)
+
+        val density = compose.activity.resources.displayMetrics.density
+        val avatarBounds = compose.onNode(profileAction)
+            .fetchSemanticsNode().boundsInRoot
+        assertEquals("The avatar action must retain a square hit target", avatarBounds.height, avatarBounds.width, density)
+        assertEquals("The shared avatar action must retain its 44dp height", 44f * density, avatarBounds.height, density)
+        fun pageAndTitleX(page: String, title: String): Float {
+            compose.onNodeWithTag(title, useUnmergedTree = true)
+                .assert(hasAnyAncestor(hasTestTag(page)))
+            val pageX = compose.onNodeWithTag(page, useUnmergedTree = true)
+                .fetchSemanticsNode().positionInRoot.x
+            val titleX = compose.onNodeWithTag(title, useUnmergedTree = true)
+                .fetchSemanticsNode().positionInRoot.x
+            assertEquals("The title must use its own page transform", pageX, titleX, density)
+            return pageX
+        }
+
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.onNodeWithText(text(R.string.settings_appearance))
+                .performSemanticsAction(SemanticsActions.OnClick) { it() }
+            compose.mainClock.advanceTimeBy(96)
+            pageAndTitleX(settingsPage, settingsTitle)
+            val incomingX = pageAndTitleX(appearancePage, appearanceTitle)
+            val sharedBack = compose.onNodeWithContentDescription(text(R.string.navigation_back))
+            sharedBack.assert(!hasAnyAncestor(hasTestTag(settingsPage)))
+                .assert(!hasAnyAncestor(hasTestTag(appearancePage)))
+            val backX = sharedBack.fetchSemanticsNode().boundsInRoot.center.x
+
+            compose.mainClock.advanceTimeBy(96)
+            pageAndTitleX(settingsPage, settingsTitle)
+            val nextIncomingX = pageAndTitleX(appearancePage, appearanceTitle)
+            assertTrue("The incoming page must still be moving", abs(incomingX - nextIncomingX) > 4f * density)
+            assertEquals(
+                "The shared back button must retain its screen anchor while its appearance scales",
+                backX,
+                sharedBack.fetchSemanticsNode().boundsInRoot.center.x,
+                density,
+            )
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        compose.waitForIdle()
+        compose.onAllNodesWithContentDescription(text(R.string.navigation_back)).assertCountEquals(1)
+        compose.onNodeWithTag(appearanceTitle, useUnmergedTree = true)
+            .assert(hasAnyAncestor(hasTestTag(appearancePage)))
+        compose.onAllNodes(profileAction).assertCountEquals(0)
+
+        compose.onNodeWithContentDescription(text(R.string.navigation_back)).performClick()
+        compose.waitUntil(10_000) { exists(hasTestTag(settingsTitle), unmerged = true) && exists(profileAction) }
+        if (hasSidebar) compose.onNodeWithContentDescription(text(R.string.hide_sidebar)).performClick()
+        assertDestinationChrome(Index.Settings, topLevel = true)
+        compose.onAllNodes(profileAction).assertCountEquals(1)
+        compose.onAllNodesWithContentDescription(text(R.string.navigation_back)).assertCountEquals(0)
+    }
+
     private fun withNavigationPreferences(block: () -> Unit) {
         val dataStore = compose.activity.dataStore
         val original = runBlocking(Dispatchers.IO) { dataStore.data.first() }
         val booleanKeys = optionalTabs.values + contentKeys + KeepBottomBarExpandedKey + AllowConcurrentPlaybackKey
-        avatarDescription = if (original[CookieKey].isNullOrBlank() || original[UserAvatarUrlKey].isNullOrBlank()) {
-            text(R.string.account_home)
-        } else {
-            original[UserNicknameKey].orEmpty().ifBlank { text(R.string.account_home) }
-        }
+        sourceProfile = compose.runOnIdle { ViewModelProvider(compose.activity)[SourceProfileViewModel::class.java] }
         try {
             runBlocking(Dispatchers.IO) {
                 dataStore.edit { preferences ->
@@ -166,6 +702,7 @@ class MainNavigationInstrumentedTest {
                 }
             }
             showOnlyOptionalTab(null)
+            openTab(Index.Home)
             assertDestinationChrome(Index.Home, topLevel = true)
             block()
         } finally {
@@ -187,45 +724,69 @@ class MainNavigationInstrumentedTest {
             }
         }
         compose.waitUntil(timeoutMillis = 10_000) {
-            hasDescription(R.string.app_tab_search) && optionalTabs.keys.all { tab ->
-                hasDescription(tab.labelRes) == (tab == destination)
+            exists(navigationTab(Index.Home)) && optionalTabs.keys.all { tab ->
+                exists(navigationTab(tab)) == (tab == destination)
             }
         }
     }
 
     private fun openTab(destination: Index) {
-        compose.onNode(hasContentDescription(text(destination.labelRes)) and hasClickAction()).performClick()
+        compose.onNode(navigationTab(destination)).performClick()
+        compose.waitForIdle()
     }
 
+    private fun clickListItem(route: String, resource: Int) {
+        val list = hasScrollToNodeAction() and hasAnyAncestor(page(route)) and
+            SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)
+        val row = hasText(text(resource)) and hasClickAction()
+        compose.waitUntil(20_000) {
+            if (!exists(list)) false
+            else try {
+                compose.onNode(list).performScrollToNode(row)
+                true
+            } catch (_: AssertionError) {
+                // Source-backed lists can publish their rows after the page itself is mounted.
+                false
+            }
+        }
+        compose.onNode(row and hasAnyAncestor(page(route))).performSemanticsAction(SemanticsActions.OnClick) { it() }
+    }
+
+    private fun navigationTab(destination: Index) = hasContentDescription(text(destination.labelRes)) and
+        SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
+
+    private fun page(route: String) = SemanticsMatcher("Page for route $route") {
+        it.config.getOrNull(SemanticsProperties.TestTag)?.substringBefore('?') == "MeiloXPage:$route"
+    }
+
+    private fun exists(matcher: SemanticsMatcher, unmerged: Boolean = false) =
+        compose.onAllNodes(matcher, useUnmergedTree = unmerged)
+            .fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
+
     private fun assertDestinationChrome(destination: Index, topLevel: Boolean) {
-        val title = when (destination) {
-            Index.Podcasts -> R.string.podcasts
-            Index.Downloads -> R.string.download_management
-            Index.Cloud -> R.string.cloud_music
-            Index.History -> R.string.listening_history
-            else -> destination.labelRes
-        }
-        val screenMidpoint = compose.activity.resources.displayMetrics.heightPixels / 2f
-        // A bottom tab label alone must not satisfy the destination identity check.
-        val pageTitle = hasText(text(title)) and !hasClickAction() and SemanticsMatcher("Title in the page header") {
-            it.boundsInRoot.center.y < screenMidpoint
-        }
+        val entry = page(destination.route)
+        val back = hasContentDescription(text(R.string.navigation_back)) and hasClickAction()
+        val search = hasContentDescription(text(R.string.app_tab_search)) and hasClickAction()
         compose.waitUntil(timeoutMillis = 10_000) {
-            hasDescription(R.string.navigation_back) == !topLevel &&
-                hasDescription(R.string.app_tab_search) == topLevel &&
-                compose.onAllNodes(pageTitle).fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty() &&
-                (!topLevel || compose.onAllNodesWithContentDescription(avatarDescription)
-                    .fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty())
+            exists(entry, unmerged = true) && exists(search) &&
+                exists(back) == !topLevel && exists(profileAction) == topLevel
         }
-        compose.onAllNodes(pageTitle)[0].assertIsDisplayed()
+        compose.onNode(entry, useUnmergedTree = true).assertIsDisplayed()
+        compose.onNode(search).assertIsDisplayed()
         if (topLevel) {
-            compose.onNodeWithContentDescription(text(R.string.navigation_back)).assertDoesNotExist()
-            compose.onNodeWithContentDescription(text(R.string.app_tab_search)).assertIsDisplayed()
-            compose.onNodeWithContentDescription(avatarDescription).assertIsDisplayed()
+            compose.onNode(back).assertDoesNotExist()
+            compose.onNode(profileAction).assertIsDisplayed()
         } else {
-            compose.onNodeWithContentDescription(text(R.string.navigation_back)).assertIsDisplayed()
-            compose.onNodeWithContentDescription(text(R.string.app_tab_search)).assertDoesNotExist()
+            compose.onNode(back).assertIsDisplayed()
+            compose.onNode(profileAction).assertDoesNotExist()
         }
+    }
+
+    private fun resolvedProfile(): SourceProfileState {
+        compose.waitUntil(10_000) { sourceProfile.state.value.providerId.isNotBlank() }
+        return requireNotNull(runBlocking {
+            withTimeout(30_000) { sourceProfile.awaitAccountEntry(sourceProfile.state.value.providerId) }
+        })
     }
 
     private fun setPreference(key: Preferences.Key<Boolean>, enabled: Boolean) = runBlocking<Unit>(Dispatchers.IO) {

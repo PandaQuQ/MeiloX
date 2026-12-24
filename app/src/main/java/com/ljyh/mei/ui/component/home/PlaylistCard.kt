@@ -26,11 +26,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -39,11 +43,23 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import coil3.compose.AsyncImagePainter
+import coil3.request.ImageRequest
+import coil3.size.Size
 import com.kyant.capsule.ContinuousRoundedRectangle
+import com.ljyh.mei.constants.LikedPlaylistStarSize
 import com.ljyh.mei.constants.PlaylistCardSize
+import com.ljyh.mei.ui.component.item.AlternateVersionSubtitle
+import io.github.neoruaa.glasmio.core.LocalGlassColors
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.icons.SfSymbol
 import com.ljyh.mei.utils.largeImage
+
+private val PlaylistCardShape = ContinuousRoundedRectangle(8.dp)
+private val PlaylistCardTextShadow = Shadow(
+    color = Color.Black.copy(alpha = 0.7f),
+    offset = Offset(2f, 2f),
+    blurRadius = 4f,
+)
 
 @Composable
 fun PlaylistCard(
@@ -56,19 +72,15 @@ fun PlaylistCard(
     cardSize: Dp = PlaylistCardSize,
     titleMaxLines: Int = 2,
     secondaryTitle: String? = null,
+    showAlternateVersion: Boolean = false,
+    onAlternateVersionClick: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
-    // 常用阴影样式，提取出来复用
-    val textShadow = Shadow(
-        color = Color.Black.copy(alpha = 0.7f),
-        offset = Offset(2f, 2f),
-        blurRadius = 4f
-    )
+    val textShadow = PlaylistCardTextShadow
 
     Column(
         modifier = Modifier
             .width(cardSize)
-            .clip(ContinuousRoundedRectangle(8.dp)) // 整个组件裁切，防止水波纹溢出
             .clickable(
                 interactionSource = null,
                 indication = null,
@@ -76,14 +88,18 @@ fun PlaylistCard(
             )
     ) {
         Box(
-            modifier = Modifier.size(cardSize)
-                .homeArtworkBorder(ContinuousRoundedRectangle(8.dp))
+            modifier = Modifier
+                .size(cardSize)
+                // Cache the static squircle-clipped artwork + border tile in a GPU layer to avoid
+                // per-frame SW path mask texture uploads during scrolling and nav transitions.
+                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                .homeArtworkBorder(PlaylistCardShape)
         ) {
             HomeCoverImage(
                 model = coverImg.takeIf(String::isNotBlank)?.let { if (imageSize) it.largeImage() else it },
                 modifier = Modifier
                     .matchParentSize()
-                    .clip(ContinuousRoundedRectangle(8.dp)),
+                    .clip(PlaylistCardShape),
             )
 
             // 底部左侧副标题 (如果有)
@@ -119,17 +135,26 @@ fun PlaylistCard(
             fontWeight = FontWeight.Medium,
             modifier = Modifier.fillMaxWidth()
         )
-        if (!secondaryTitle.isNullOrBlank()) {
-            Text(
-                text = secondaryTitle,
-                overflow = TextOverflow.Ellipsis,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                fontSize = 13.sp,
-                lineHeight = 18.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.fillMaxWidth()
-            )
+        if (showAlternateVersion || !secondaryTitle.isNullOrBlank()) {
+            val subtitleColor = MaterialTheme.colorScheme.onSurfaceVariant
+            AlternateVersionSubtitle(
+                showBadge = showAlternateVersion,
+                color = subtitleColor,
+                onBadgeClick = onAlternateVersionClick,
+            ) {
+                if (!secondaryTitle.isNullOrBlank()) {
+                    Text(
+                        text = secondaryTitle,
+                        overflow = TextOverflow.Ellipsis,
+                        color = subtitleColor,
+                        maxLines = 1,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
         }
         if (extInfo != null) {
             Row(
@@ -161,15 +186,73 @@ fun PlaylistCard(
 @Composable
 internal fun Modifier.homeArtworkBorder(shape: Shape): Modifier = border(
     width = 0.5.dp,
-    color = Color(0xFF8E8E93).copy(alpha = 0.35f),
+    color = Color(0xFF8E8E93).copy(alpha = if (LocalGlassColors.current.isDark) 0.30f else 0.10f),
     shape = shape,
 )
 
-/** Keeps the cover's geometry and neutral placeholder stable during loading and failures. */
+@Composable
+internal fun LikedPlaylistArtwork(
+    artworkUrl: String?,
+    modifier: Modifier = Modifier,
+    iconSize: Dp = LikedPlaylistStarSize,
+    useOriginalSize: Boolean = false,
+) {
+    val url = artworkUrl?.takeIf(String::isNotBlank)
+    val model = if (useOriginalSize && url != null) {
+        val context = LocalContext.current
+        remember(context, url) { ImageRequest.Builder(context).data(url).size(Size.ORIGINAL).build() }
+    } else url
+    Box(
+        modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant),
+        contentAlignment = Alignment.Center,
+    ) {
+        AsyncImage(
+            model = model,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.matchParentSize(),
+        )
+        SfIcon("star.fill", null, tint = Color.White.copy(alpha = 0.8f), size = iconSize)
+    }
+}
+
+@Composable
+internal fun PlaylistArtwork(
+    cover: String?,
+    modifier: Modifier,
+    fallback: String? = null,
+    iconSize: Dp = 24.dp,
+    contentDescription: String? = null,
+) {
+    val primary = cover?.takeIf(String::isNotBlank)
+    var failed by remember(primary) { mutableStateOf(false) }
+    val alternate = fallback?.takeIf { it.isNotBlank() && it != primary }
+    HomeCoverImage(
+        model = if (failed || primary == null) alternate else primary,
+        modifier = modifier,
+        contentDescription = contentDescription,
+        placeholder = { iconModifier ->
+            SfIcon(SfSymbol.MusicNoteList, null, iconModifier, tint = LocalGlassColors.current.accent, size = iconSize)
+        },
+        onError = { failed = true },
+    )
+}
+
+/** Keeps the cover's geometry and placeholder stable during loading and failures. */
 @Composable
 internal fun HomeCoverImage(
     model: Any?,
     modifier: Modifier = Modifier,
+    contentDescription: String? = null,
+    placeholder: @Composable (Modifier) -> Unit = { iconModifier ->
+        SfIcon(
+            symbol = SfSymbol.MusicNote,
+            contentDescription = null,
+            modifier = iconModifier,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+            size = 32.dp,
+        )
+    },
     onLoading: ((AsyncImagePainter.State.Loading) -> Unit)? = null,
     onSuccess: ((AsyncImagePainter.State.Success) -> Unit)? = null,
     onError: ((AsyncImagePainter.State.Error) -> Unit)? = null,
@@ -179,17 +262,12 @@ internal fun HomeCoverImage(
         modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center,
     ) {
-        if (!hasImage) {
-            SfIcon(
-                symbol = SfSymbol.MusicNote,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                size = 32.dp,
-            )
-        }
+        // Toggle placeholder visibility in draw phase so cached artwork loads never recompose
+        // or detach/attach SfIcon mid-scroll.
+        placeholder(Modifier.drawWithContent { if (!hasImage) drawContent() })
         AsyncImage(
             model = model,
-            contentDescription = null,
+            contentDescription = contentDescription,
             modifier = Modifier.matchParentSize(),
             contentScale = ContentScale.Crop,
             onLoading = { state ->

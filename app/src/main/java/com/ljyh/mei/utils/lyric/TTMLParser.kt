@@ -15,9 +15,25 @@ import com.mocharealm.accompanist.lyrics.core.model.synced.SyncedLine
 import com.mocharealm.accompanist.lyrics.core.parser.ILyricsParser
 import com.mocharealm.accompanist.lyrics.core.utils.PhoneticProvider
 import kotlin.collections.get
+
 class TTMLParser(
     private val fallbackPhoneticProvider: PhoneticProvider? = null,
 ) : ILyricsParser {
+    private data class ITunesTranslation(
+        val main: String?,
+        val accompaniment: List<String?>,
+    )
+
+    private data class ITunesTransliteration(
+        val main: List<ITunesPhonetic>,
+        val accompaniment: List<List<ITunesPhonetic>>,
+    )
+
+    private data class ITunesPhonetic(
+        val text: String,
+        val timing: IntRange?,
+    )
+
     override fun canParse(content: String): Boolean =
         content.contains("http://www.w3.org/ns/ttml")
 
@@ -57,6 +73,9 @@ class TTMLParser(
     private fun XmlElement.hasRole(role: String) =
         attributes.any { it.name.endsWith(":role") && it.value == role }
 
+    private val XmlElement.rubyType: String?
+        get() = attributes.firstOrNull { it.name == "ruby" || it.name.endsWith(":ruby") }?.value
+
     override fun parse(content: String): SyncedLyrics {
         val root = SimpleXmlParser().parse(preformattingTTML(content))
 
@@ -72,72 +91,72 @@ class TTMLParser(
         return applyFallbackPhonetics(syncedLyrics)
     }
 
-    private fun extractAllText(element: XmlElement): String {
-        val sb = StringBuilder()
-        sb.append(element.text)
+    private fun extractAllText(element: XmlElement): String = buildString {
+        append(element.text)
         for (child in element.children) {
-            // we don't extract from translation or ruby spans if they are just metadata, but for safe fallback let's just extract all text that isn't translation
-            if (child.name == "span" && (child.hasRole("x-translation") || child.hasRole("x-bg") || child.hasRole("x-roman"))) continue
-            sb.append(extractAllText(child))
+            if (child.hasRole("x-translation") || child.hasRole("x-bg") || child.hasRole("x-roman")) {
+                continue
+            }
+            when (child.rubyType) {
+                "text", "textContainer", "delimiter" -> Unit
+                else -> append(extractAllText(child))
+            }
         }
-        return sb.toString()
     }
 
     private fun parseSingleLine(
         p: XmlElement,
         alignments: Map<String, KaraokeAlignment>,
-        translations: Map<String, String>,
-        transliterations: Map<String, List<String>>
+        translations: Map<String, ITunesTranslation>,
+        transliterations: Map<String, ITunesTransliteration>,
     ): ISyncedLine? {
         val start = p.attr("begin")?.parseAsTime() ?: return null
         val end = p.attr("end")?.parseAsTime() ?: return null
         val agentId = p.attr("ttm:agent")
         val itunesKey = p.attr("itunes:key", "key")
 
-        // 1. 解析主音轨音节
-        var syllables = parseSyllablesFromChildren(p.children)
-        transliterations[itunesKey]?.let { phonetics ->
-            if (phonetics.size == syllables.size) {
-                syllables = syllables.mapIndexed { i, s -> s.copy(phonetic = phonetics[i]) }
-            }
-        }
+        val itunesTransliteration = transliterations[itunesKey]
+        val syllables = parseSyllablesFromChildren(p.children).withTransliteration(itunesTransliteration?.main)
 
-        // 2. 解析主音轨注音 (Line Level)
         val linePhonetic =
             p.children.firstOrNull { it.name == "span" && it.hasRole("x-roman") }?.text?.trim()
 
-        // 3. 解析主音轨翻译
         val inlineTranslation = p.children.firstOrNull {
             it.name == "span" && it.hasRole("x-translation") && !it.hasRole("x-bg")
         }?.text?.trim()
-        val itunesTranslationPair = translations[itunesKey]?.let { splitTranslationByBracket(it) }
+        val itunesTranslation = translations[itunesKey]
+        val mainTranslation = inlineTranslation ?: itunesTranslation?.main
 
-        // 4. 解析和声轨 (Background Vocals)
         val accompanimentLines = p.children
             .filter { it.name == "span" && it.hasRole("x-bg") }
-            .mapNotNull { bgSpan ->
+            .mapIndexedNotNull { index, bgSpan ->
+                val bgKey = bgSpan.attr("itunes:key", "key")?.takeUnless { it == itunesKey }
+                val keyedTranslation = translations[bgKey]
+                val keyedTransliteration = transliterations[bgKey]?.main
                 parseAccompaniment(
                     bgSpan,
-                    itunesKey,
                     alignments[agentId],
-                    translations
+                    keyedTranslation?.accompaniment?.firstOrNull()
+                        ?: keyedTranslation?.main
+                        ?: itunesTranslation?.accompaniment?.getOrNull(index),
+                    keyedTransliteration?.takeIf { it.isNotEmpty() }
+                        ?: itunesTransliteration?.accompaniment?.getOrNull(index),
                 )
             }
 
-        if (syllables.isEmpty() && accompanimentLines.isEmpty()) {
+        val mainSyllables = syllables.ifEmpty {
             val content = decodeXmlEntities(extractAllText(p)).trim()
-            if (content.isEmpty()) return null
-            return SyncedLine(
-                content = content,
-                translation = inlineTranslation ?: itunesTranslationPair?.first,
-                start = start,
-                end = end
-            )
+            if (accompanimentLines.isEmpty()) {
+                if (content.isEmpty()) return null
+                return SyncedLine(content = content, translation = mainTranslation, start = start, end = end)
+            }
+            // A line-timed lead can still contain a word-timed backing voice.
+            if (content.isEmpty()) emptyList() else listOf(KaraokeSyllable(content, start, end))
         }
 
         return KaraokeLine.MainKaraokeLine(
-            syllables = syllables,
-            translation = inlineTranslation ?: itunesTranslationPair?.first,
+            syllables = mainSyllables,
+            translation = mainTranslation,
             alignment = alignments[agentId] ?: KaraokeAlignment.Start,
             start = start,
             end = end,
@@ -148,21 +167,16 @@ class TTMLParser(
 
     private fun parseAccompaniment(
         bgSpan: XmlElement,
-        parentKey: String?,
         alignment: KaraokeAlignment?,
-        translations: Map<String, String>
+        keyedTranslation: String?,
+        transliteration: List<ITunesPhonetic>?,
     ): KaraokeLine.AccompanimentKaraokeLine? {
-        val syllables = parseSyllablesFromChildren(bgSpan.children)
+        val syllables = parseSyllablesFromChildren(bgSpan.children).withTransliteration(transliteration)
         if (syllables.isEmpty()) return null
 
-        val bgKey = bgSpan.attr("itunes:key", "key") ?: parentKey
         val bgTranslation =
             bgSpan.children.firstOrNull { it.hasRole("x-translation") }?.text?.trim()
-                ?: translations[bgKey]?.let {
-                    splitTranslationByBracket(it).let { p ->
-                        p.second ?: p.first
-                    }
-                }
+                ?: keyedTranslation
 
         return KaraokeLine.AccompanimentKaraokeLine(
             syllables = syllables,
@@ -173,17 +187,26 @@ class TTMLParser(
         )
     }
 
-    private fun parseITunesTranslations(element: XmlElement): Map<String, String> {
-        val translations = mutableMapOf<String, String>()
+    private fun parseITunesTranslations(element: XmlElement): Map<String, ITunesTranslation> {
+        val translations = mutableMapOf<String, ITunesTranslation>()
         fun findTranslations(elem: XmlElement) {
             if (elem.name == "translation" || elem.name.endsWith(":translation")) {
-                elem.children.forEach { textElem ->
-                    if (textElem.name == "text") {
-                        val key = textElem.attributes.find { it.name == "for" }?.value
-                        val value = textElem.text
-                        if (key != null && value.isNotBlank()) {
-                            translations[key] = value.trim()
-                        }
+                for (textElement in elem.children) {
+                    if (textElement.name != "text") continue
+                    val key = textElement.attr("for") ?: continue
+                    val main = textElement.text.trim()
+                    val accompaniment = textElement.children
+                        .filter { it.hasRole("x-bg") }
+                        .map { extractAllText(it).trim().ifEmpty { null } }
+
+                    if (accompaniment.isNotEmpty()) {
+                        translations[key] = ITunesTranslation(
+                            main = main.ifEmpty { translations[key]?.main },
+                            accompaniment = accompaniment,
+                        )
+                    } else if (main.isNotEmpty()) {
+                        val (mainText, bracketedText) = splitTranslationByBracket(main)
+                        translations[key] = ITunesTranslation(mainText, listOfNotNull(bracketedText))
                     }
                 }
             }
@@ -193,27 +216,25 @@ class TTMLParser(
         return translations
     }
 
-    private fun parseITunesTransliterations(element: XmlElement): Map<String, List<String>> {
-        val transliterations = mutableMapOf<String, List<String>>()
-
-        // 递归寻找 <transliterations> 节点
+    private fun parseITunesTransliterations(element: XmlElement): Map<String, ITunesTransliteration> {
+        val transliterations = mutableMapOf<String, ITunesTransliteration>()
         fun findTransliterations(elem: XmlElement) {
-            if (elem.name == "transliterations" || elem.name.endsWith(":transliterations")) {
-                elem.children.forEach { transElem ->
-                    if (transElem.name == "transliteration" || transElem.name.endsWith(":transliteration")) {
-                        transElem.children.forEach { textElem ->
-                            if (textElem.name == "text") {
-                                val key = textElem.attributes.find { it.name == "for" }?.value
-                                // 提取所有内部 span 的文本作为音标列表
-                                val phoneticSpans = textElem.children
-                                    .filter { it.name == "span" }
-                                    .map { decodeXmlEntities(it.text).trim() }
-
-                                if (key != null && phoneticSpans.isNotEmpty()) {
-                                    transliterations[key] = phoneticSpans
-                                }
-                            }
+            if (elem.name == "transliteration" || elem.name.endsWith(":transliteration")) {
+                for (textElement in elem.children) {
+                    if (textElement.name != "text") continue
+                    val key = textElement.attr("for") ?: continue
+                    val spans = textElement.children.filter { it.name == "span" }
+                    val main = spans
+                        .filterNot { it.hasRole("x-bg") }
+                        .map(::parseITunesPhonetic)
+                    val accompaniment = spans
+                        .filter { it.hasRole("x-bg") }
+                        .map { background ->
+                            background.children.filter { it.name == "span" }
+                                .map(::parseITunesPhonetic)
                         }
+                    if (main.isNotEmpty() || accompaniment.isNotEmpty()) {
+                        transliterations[key] = ITunesTransliteration(main, accompaniment)
                     }
                 }
             }
@@ -222,6 +243,33 @@ class TTMLParser(
 
         findTransliterations(element)
         return transliterations
+    }
+
+    private fun parseITunesPhonetic(span: XmlElement): ITunesPhonetic {
+        val start = span.attr("begin")?.parseAsTime()
+        val end = span.attr("end")?.parseAsTime()
+        val timing = if (start != null && end != null && end >= start) start..end else null
+        return ITunesPhonetic(decodeXmlEntities(span.text).trim(), timing)
+    }
+
+    private fun List<KaraokeSyllable>.withTransliteration(
+        transliteration: List<ITunesPhonetic>?,
+    ): List<KaraokeSyllable> {
+        if (transliteration.isNullOrEmpty()) return this
+        val timed = mutableMapOf<IntRange, ArrayDeque<String>>()
+        for (phonetic in transliteration) {
+            val range = phonetic.timing ?: continue
+            timed.getOrPut(range) { ArrayDeque(1) }.addLast(phonetic.text)
+        }
+        val useUntimedPositions = transliteration.size == size
+        if (timed.isEmpty() && !useUntimedPositions) return this
+
+        // The source can omit punctuation-only syllables from the transliteration.
+        return mapIndexed { index, syllable ->
+            val phonetic = timed[syllable.start..syllable.end]?.removeFirstOrNull()
+                ?: transliteration.getOrNull(index)?.takeIf { useUntimedPositions && it.timing == null }?.text
+            if (phonetic.isNullOrEmpty()) syllable else syllable.copy(phonetic = phonetic)
+        }
     }
 
     private fun applyFallbackPhonetics(syncedLyrics: SyncedLyrics): SyncedLyrics {
@@ -260,42 +308,70 @@ class TTMLParser(
         val syllables = mutableListOf<KaraokeSyllable>()
         for (i in children.indices) {
             val child = children[i]
+            if (child.name != "span" || child.hasRole("x-translation") ||
+                child.hasRole("x-bg") || child.hasRole("x-roman")
+            ) {
+                continue
+            }
 
-            // We only care about <span> elements that are not for translation or background roles at this level.
-            if (child.name == "span" && child.attributes.none {
-                    it.name.endsWith(":role") && (it.value == "x-translation" || it.value == "x-bg")
-                }) {
-                val spanBegin = child.attributes.find { it.name == "begin" }?.value
-                val spanEnd = child.attributes.find { it.name == "end" }?.value
+            val syllable = if (child.rubyType == "container") {
+                parseRubySyllable(child)
+            } else {
+                val start = child.attr("begin")?.parseAsTime() ?: continue
+                val end = child.attr("end")?.parseAsTime() ?: continue
+                if (child.text.isEmpty() || end < start) continue
+                KaraokeSyllable(
+                    content = decodeXmlEntities(child.text),
+                    start = start,
+                    end = end,
+                )
+            } ?: continue
 
-                if (spanBegin != null && spanEnd != null && child.text.isNotEmpty()) {
+            val whitespace = children.getOrNull(i + 1)?.takeIf { it.name == "#text" }
+            syllables.add(
+                if (whitespace == null) syllable
+                else syllable.copy(content = syllable.content + decodeXmlEntities(whitespace.text))
+            )
+        }
 
-                    var syllableContent = decodeXmlEntities(child.text)
+        val last = syllables.lastOrNull() ?: return syllables
+        syllables[syllables.lastIndex] = last.copy(content = last.content.trimEnd())
+        return syllables
+    }
 
-                    val nextSibling = children.getOrNull(i + 1)
-                    if (nextSibling != null && nextSibling.name == "#text") {
-                        syllableContent += decodeXmlEntities(nextSibling.text)
-                    }
+    private fun parseRubySyllable(container: XmlElement): KaraokeSyllable? {
+        val content = decodeXmlEntities(extractAllText(container))
+        if (content.isBlank()) return null
 
-                    syllables.add(
-                        KaraokeSyllable(
-                            content = syllableContent,
-                            start = spanBegin.parseAsTime(),
-                            end = spanEnd.parseAsTime()
-                        )
-                    )
-                }
+        val bases = container.children.filter { it.rubyType == "base" || it.rubyType == "baseContainer" }
+        val annotations = container.children.flatMap { child ->
+            when (child.rubyType) {
+                "text" -> listOf(child)
+                "textContainer" -> child.children.filter { it.rubyType == "text" }
+                else -> emptyList()
             }
         }
-
-        // Trim the trailing space from the very last syllable of the line.
-        if (syllables.isNotEmpty()) {
-            val last = syllables.last()
-            syllables[syllables.lastIndex] =
-                last.copy(content = last.content.trimEnd())
+        val annotationRanges = annotations.mapNotNull { annotation ->
+            val start = annotation.attr("begin")?.parseAsTime() ?: return@mapNotNull null
+            val end = annotation.attr("end")?.parseAsTime() ?: return@mapNotNull null
+            if (end >= start) start..end else null
         }
+        val start = container.attr("begin")?.parseAsTime()
+            ?: bases.firstNotNullOfOrNull { it.attr("begin")?.parseAsTime() }
+            ?: annotationRanges.minOfOrNull { it.first }
+            ?: return null
+        val end = container.attr("end")?.parseAsTime()
+            ?: bases.asReversed().firstNotNullOfOrNull { it.attr("end")?.parseAsTime() }
+            ?: annotationRanges.maxOfOrNull { it.last }
+            ?: return null
+        if (end < start) return null
 
-        return syllables
+        return KaraokeSyllable(
+            content = content,
+            start = start,
+            end = end,
+            phonetic = decodeXmlEntities(annotations.joinToString("") { it.text }).trim().ifEmpty { null },
+        )
     }
 
     private fun parseMetadata(element: XmlElement): Map<String, KaraokeAlignment> {

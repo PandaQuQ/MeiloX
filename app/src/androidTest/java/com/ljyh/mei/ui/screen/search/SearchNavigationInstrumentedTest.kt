@@ -1,6 +1,16 @@
 package com.ljyh.mei.ui.screen.search
 
+import kotlin.math.abs
+import org.junit.Assume.assumeTrue
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.ViewCompat
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.test.ComposeTimeoutException
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.activity.BackEventCompat
+import android.content.res.Configuration
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
@@ -12,6 +22,7 @@ import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.filterToOne
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -65,6 +76,110 @@ class SearchNavigationInstrumentedTest {
         compose.activity.dataStore.edit { preferences ->
             originalSearchHistory?.let { preferences[SearchHistoryKey] = it }
                 ?: preferences.remove(SearchHistoryKey)
+        }
+    }
+
+    @Test
+    fun miniPlayerUsesTheSearchControlGapWithAndWithoutTheKeyboard() {
+        // Exercise the retained queue without replacing the user's tracks or playback state.
+        val miniTag = "MeiloXMiniPlayerSurface"
+        try {
+            // Service connection and its retained playback snapshot can follow the Home title.
+            compose.waitUntil(5_000) {
+                compose.onAllNodesWithTag(miniTag, useUnmergedTree = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+        } catch (_: ComposeTimeoutException) {
+            // An empty retained queue has no mini player; the assumption below covers that case.
+        }
+        assumeTrue(
+            "This placement regression needs an existing retained mini player",
+            compose.onAllNodesWithTag(miniTag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty(),
+        )
+        openSearch()
+        val density = compose.activity.resources.displayMetrics.density
+        val tolerance = density
+        fun bounds(tag: String): Rect = compose.onNodeWithTag(tag, useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        fun keyboardVisible(): Boolean = ViewCompat.getRootWindowInsets(compose.activity.window.decorView)
+            ?.isVisible(WindowInsetsCompat.Type.ime()) == true
+        fun assertSpacing(imeVisible: Boolean): Rect {
+            compose.waitUntil(10_000) {
+                val field = bounds("GlasmioSearchFieldSurface")
+                val cancel = bounds("GlasmioSearchCancelSurface")
+                val mini = bounds(miniTag)
+                keyboardVisible() == imeVisible &&
+                    abs((field.top - mini.bottom) - (cancel.left - field.right)) <= tolerance &&
+                    mini.height >= 43f * density
+            }
+            val field = bounds("GlasmioSearchFieldSurface")
+            val cancel = bounds("GlasmioSearchCancelSurface")
+            val mini = bounds(miniTag)
+            assertEquals("Horizontal controls retain their 8dp visible gap", 8f * density,
+                cancel.left - field.right, tolerance)
+            assertEquals("Mini player and search use the same visible edge gap",
+                cancel.left - field.right, field.top - mini.bottom, tolerance)
+            assertTrue("Search field retains a 44dp target", field.height >= 44f * density)
+            assertTrue("Cancel retains a 44dp target", cancel.height >= 44f * density)
+            return field
+        }
+        try {
+            compose.runOnUiThread {
+                WindowCompat.getInsetsController(compose.activity.window, compose.activity.window.decorView)
+                    .hide(WindowInsetsCompat.Type.ime())
+            }
+            val restingField = assertSpacing(imeVisible = false)
+            val configuration = compose.activity.resources.configuration
+            if (configuration.keyboard == Configuration.KEYBOARD_NOKEYS ||
+                configuration.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_YES
+            ) {
+                searchInput().performClick()
+                compose.runOnUiThread {
+                    WindowCompat.getInsetsController(compose.activity.window, compose.activity.window.decorView)
+                        .show(WindowInsetsCompat.Type.ime())
+                }
+                val raisedField = assertSpacing(imeVisible = true)
+                assertTrue("Both controls must move above the keyboard", raisedField.top < restingField.top)
+            }
+        } finally {
+            compose.onNodeWithContentDescription(text(R.string.cancel)).performClick()
+            assertHome()
+        }
+    }
+
+    @Test
+    fun searchToolbarSharesTheBottomBarOrTopPageEdges() {
+        val bottomBar = compose.onAllNodesWithTag("MeiloXBottomNavigationBounds", useUnmergedTree = true)
+            .fetchSemanticsNodes().singleOrNull()?.boundsInRoot
+        openSearch()
+        compose.runOnUiThread {
+            val window = compose.activity.window
+            WindowCompat.getInsetsController(window, window.decorView).hide(WindowInsetsCompat.Type.ime())
+        }
+        compose.waitUntil(10_000) {
+            ViewCompat.getRootWindowInsets(compose.activity.window.decorView)
+                ?.isVisible(WindowInsetsCompat.Type.ime()) == false
+        }
+
+        fun bounds(tag: String): Rect = compose.onNodeWithTag(tag, useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+
+        val reference = if (bottomBar != null) bottomBar else {
+            val contentTag = "MeiloXSearchLandingContent"
+            val landingList = hasScrollToNodeAction() and
+                SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)
+            compose.waitUntil(10_000) {
+                compose.onAllNodes(landingList).fetchSemanticsNodes().size == 1
+            }
+            compose.onNode(landingList).performScrollToNode(hasTestTag(contentTag))
+            bounds(contentTag)
+        }
+        val field = bounds("GlasmioSearchFieldSurface")
+        val cancel = bounds("GlasmioSearchCancelSurface")
+        assertEquals(reference.left, minOf(field.left, cancel.left), 1f)
+        assertEquals(reference.right, maxOf(field.right, cancel.right), 1f)
+        if (bottomBar != null) {
+            assertEquals(bottomBar.bottom, maxOf(field.bottom, cancel.bottom), 1f)
         }
     }
 

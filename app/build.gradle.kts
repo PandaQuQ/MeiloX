@@ -66,10 +66,13 @@ val buildCommitSha = sourceBuildMetadata[1].ifBlank {
     providers.gradleProperty("mei.buildCommitSha").orElse("").get().trim()
 }.takeIf { it.matches(Regex("[0-9a-fA-F]{40}|[0-9a-fA-F]{64}")) }.orEmpty().lowercase()
 val buildSourceDirty = sourceBuildMetadata[2].toBoolean()
-val isCanonicalCi = providers.environmentVariable("GITHUB_REPOSITORY").orElse("").get()
-    .equals("NEORUAA/MeiloX", ignoreCase = true) &&
-    providers.environmentVariable("GITHUB_WORKFLOW_REF").orElse("").get().substringBefore('@')
-        .equals("NEORUAA/MeiloX/.github/workflows/main.yml", ignoreCase = true)
+val canonicalRepositories = setOf("MeiloX/MeiloX", "NEORUAA/MeiloX")
+val githubRepository = providers.environmentVariable("GITHUB_REPOSITORY").orElse("").get()
+val githubWorkflowPath = providers.environmentVariable("GITHUB_WORKFLOW_REF").orElse("").get().substringBefore('@')
+val isCanonicalCi = canonicalRepositories.any { repo ->
+    githubRepository.equals(repo, ignoreCase = true) &&
+        githubWorkflowPath.equals("$repo/.github/workflows/main.yml", ignoreCase = true)
+}
 val ciRunNumber = if (isCanonicalCi) providers.gradleProperty("mei.ciRunNumber")
     .orElse(providers.environmentVariable("GITHUB_RUN_NUMBER"))
     .orElse("0")
@@ -83,18 +86,28 @@ val ciRunAttempt = if (isCanonicalCi) providers.gradleProperty("mei.ciRunAttempt
 
 android {
     namespace = "com.ljyh.mei"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
     ndkVersion = "27.1.12297006"
     useLibrary("android.test.mock")
     testBuildType = providers.gradleProperty("mei.instrumentationBuildType").orElse("debug").get()
+    sourceSets.named("main") {
+        val integration = if (providers.gradleProperty("glasmio.source").orNull == "true") {
+            "glasmioSource"
+        } else {
+            "glasmioMaven"
+        }
+        kotlin.srcDir("src/$integration/kotlin")
+    }
     defaultConfig {
         applicationId = providers.gradleProperty("mei.applicationId")
             .orElse("com.neoruaa.meilox")
             .get()
-        minSdk = 33
+        minSdk = 31
         targetSdk = 37
-        versionCode = 16
-        versionName = "1.55.1"
+        versionCode = 19
+        versionName = "2.0.1"
         buildConfigField("long", "BUILD_NUMBER", "${buildNumber}L")
         buildConfigField("String", "BUILD_COMMIT_SHA", "\"$buildCommitSha\"")
         buildConfigField("boolean", "BUILD_SOURCE_DIRTY", buildSourceDirty.toString())
@@ -103,8 +116,8 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders["mei_build_id"] =
             "number=$buildNumber;sha=$buildCommitSha;dirty=$buildSourceDirty;ci=$ciRunNumber.$ciRunAttempt"
-        manifestPlaceholders["superlyricapi_version_name"] = "3.4"
-        manifestPlaceholders["superlyricapi_version_code"] = "34"
+        manifestPlaceholders["superlyricapi_version_name"] = "4.0"
+        manifestPlaceholders["superlyricapi_version_code"] = "40"
         ndk {
             //noinspection ChromeOsAbiSupport
             abiFilters += "arm64-v8a"
@@ -112,6 +125,7 @@ android {
         externalNativeBuild {
             cmake {
                 arguments += "-DANDROID_STL=c++_shared"
+                arguments += "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"
             }
         }
     }
@@ -123,10 +137,6 @@ android {
     }
 
     buildTypes {
-        debug {
-            applicationIdSuffix = ".debug"
-            // Label "MeiloX Dev" via app/src/debug/res/**/strings.xml (app_name).
-        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -136,16 +146,6 @@ android {
                 "netease-sdk-rules.pro"
             )
         }
-        // Minified, debug-signed sibling of release for AA heat/lag A/B vs assembleDebug.
-        // Same package as debug (.debug) so it overwrites the CI debug APK; no release secrets.
-        create("devRelease") {
-            initWith(getByName("release"))
-            applicationIdSuffix = ".debug"
-            matchingFallbacks += listOf("release")
-            signingConfig = signingConfigs.getByName("debug")
-            // Label "MeiloX Dev" via app/src/devRelease/res/**/strings.xml (app_name),
-            // same pattern as debug's src/debug/res override (resValue needs buildFeatures.resValues).
-        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21
@@ -153,6 +153,7 @@ android {
 
     }
     buildFeatures {
+        aidl = true
         buildConfig = true
         compose = true
         prefab = true
@@ -161,14 +162,21 @@ android {
         // Direct-distribution APKs prioritize download size. Android extracts these
         // entries at install time instead of mmap'ing them directly from the APK.
         jniLibs.useLegacyPackaging = true
-        // The bundled Netease SDK and Oboe share the compatible libc++ runtime.
-        jniLibs.pickFirsts += "lib/arm64-v8a/libc++_shared.so"
         dex.useLegacyPackaging = true
     }
 }
 
 configurations.all {
     exclude("com.soywiz.korlibs.krypto","krypto-android")
+}
+
+// Local JVM tests need OkHttp's classpath PSL resource instead of Android assets.
+val okhttpJvmForUnitTests = "com.squareup.okhttp3:okhttp-jvm:${libs.versions.loggingInterceptor.get()}"
+configurations.matching { it.name.contains("UnitTest") }.configureEach {
+    resolutionStrategy.dependencySubstitution {
+        substitute(module("com.squareup.okhttp3:okhttp")).using(module(okhttpJvmForUnitTests))
+        substitute(module("com.squareup.okhttp3:okhttp-android")).using(module(okhttpJvmForUnitTests))
+    }
 }
 
 kotlin {
@@ -184,10 +192,17 @@ kotlin {
     }
 }
 
-dependencies {
-    implementation("io.github.neoruaa.glasmio:glasmio-scaffold:0.1.0")
-    implementation("io.github.neoruaa.glasmio:glasmio-preference:0.1.0")
+ksp {
+    arg("room.schemaLocation", layout.projectDirectory.dir("schemas").asFile.path)
+}
 
+dependencies {
+    val glasmioVersion = providers.gradleProperty("glasmio.version").orElse("0.1.6")
+    implementation("io.github.neoruaa.glasmio:glasmio-scaffold:${glasmioVersion.get()}")
+    implementation("io.github.neoruaa.glasmio:glasmio-preference:${glasmioVersion.get()}")
+
+    implementation(libs.androidx.webkit)
+    implementation(libs.quickjs.kt)
     implementation(libs.oboe)
     implementation(libs.androidx.core.ktx)
     implementation(libs.bcprov.jdk18on)
@@ -205,6 +220,7 @@ dependencies {
     implementation(libs.androidx.camera.lifecycle)
     implementation(libs.androidx.camera.view)
     implementation(libs.mlkit.barcode.scanning)
+    implementation(libs.qr.code.generator)
     implementation(libs.miuix.navigation3.ui.android)
     implementation(libs.miuix.ui.android)
     implementation(libs.androidx.navigation3.runtime)
@@ -287,7 +303,6 @@ dependencies {
     implementation(libs.zoomable)
     implementation(libs.timber)
     implementation(libs.compose.cloudy)
-    implementation(libs.backdrop)
     implementation(libs.shapes)
     implementation(libs.capsule)
 }

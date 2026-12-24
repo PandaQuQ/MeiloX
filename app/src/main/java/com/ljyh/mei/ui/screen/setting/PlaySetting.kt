@@ -1,31 +1,21 @@
 package com.ljyh.mei.ui.screen.setting
 
-import io.github.neoruaa.glasmio.ui.GlasmioGroupedList
-
 import android.os.Build
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -57,21 +47,18 @@ import com.ljyh.mei.constants.PreviousPlaybackKey
 import com.ljyh.mei.constants.RestorePlaybackPositionKey
 import com.ljyh.mei.constants.RestorePlaybackStateKey
 import com.ljyh.mei.playback.UsbAudioStatus
+import com.ljyh.mei.ui.component.MeiloXPopUpButton
 import com.ljyh.mei.ui.component.player.hasFloatingLyricsBackgroundPermission
 import com.ljyh.mei.ui.component.player.isXiaomiFloatingLyricsPermissionRequired
 import com.ljyh.mei.ui.component.player.openFloatingLyricsPermissionSettings
-import io.github.neoruaa.glasmio.ui.GlasmioCard
-import io.github.neoruaa.glasmio.ui.GlasmioIconButton
+import io.github.neoruaa.glasmio.ui.GlasmioGroupedList
 import io.github.neoruaa.glasmio.ui.GlasmioSegmentedControl
+import io.github.neoruaa.glasmio.ui.GlasmioListRow
 import io.github.neoruaa.glasmio.ui.GlasmioSlider
-import io.github.neoruaa.glasmio.ui.GlasmioSwitch
 import io.github.neoruaa.glasmio.ui.GlasmioAlertButtonRole
 import io.github.neoruaa.glasmio.ui.GlasmioAlertButtonSpec
 import io.github.neoruaa.glasmio.ui.GlasmioAlertDialog
-import io.github.neoruaa.glasmio.scaffold.GlasmioPinnedListPage
-import io.github.neoruaa.glasmio.ui.GlasmioPopUpButton
-import io.github.neoruaa.glasmio.core.LocalGlassColors
-import io.github.neoruaa.glasmio.icons.SfIcon
+import com.ljyh.mei.ui.navigation.MeiloXPinnedListPage
 import io.github.neoruaa.glasmio.icons.SfSymbol
 import com.ljyh.mei.ui.local.LocalNavController
 import com.ljyh.mei.ui.local.LocalPlayerAwareWindowInsets
@@ -81,11 +68,8 @@ import com.ljyh.mei.utils.rememberEnumPreference
 import com.ljyh.mei.utils.rememberPreference
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PlaySetting(
-    @Suppress("UNUSED_PARAMETER") scrollBehavior: TopAppBarScrollBehavior,
-) {
+fun PlaySetting() {
     val context = LocalContext.current
     val navController = LocalNavController.current
     val playerConnection = LocalPlayerConnection.current
@@ -104,7 +88,7 @@ fun PlaySetting(
     val (restorePlaybackState, onRestorePlaybackStateChange) = rememberPreference(RestorePlaybackStateKey, true)
     val (notificationLeftAction, onNotificationLeftActionChange) = rememberEnumPreference(NotificationLeftActionKey, NotificationAction.PlayMode)
     val (notificationRightAction, onNotificationRightActionChange) = rememberEnumPreference(NotificationRightActionKey, NotificationAction.Like)
-    val (noAudioSource, onNoAudioSourceChange) = rememberPreference(NoAudioSourceKey, false)
+    val (noAudioSource, onNoAudioSourceChange) = rememberPreference(NoAudioSourceKey, true)
     val (autoMixEnabled, onAutoMixEnabledChange) = rememberPreference(AutoMixEnabledKey, false)
     val (autoMixMode, onAutoMixModeChange) = rememberEnumPreference(AutoMixModeKey, AutoMixMode.Smart)
     val (storedAutoMixDuration, onAutoMixDurationChange) = rememberPreference(AutoMixDurationKey, 8f)
@@ -137,46 +121,42 @@ fun PlaySetting(
         floatingLyricsBackgroundAllowed = hasFloatingLyricsBackgroundPermission(context)
     }
 
-    GlasmioPinnedListPage(
+    MeiloXPinnedListPage(
         title = stringResource(R.string.playback_settings),
         onNavigateBack = navController::navigateUp,
         bottomPadding = insets.calculateBottomPadding(),
     ) {
         item {
             SettingsGroup(stringResource(R.string.playback_behavior)) {
-                GlasmioCard(
-                    modifier = Modifier.fillMaxWidth().alpha(if (usbBitPerfect) 0.38f else 1f),
-                    onClick = if (usbBitPerfect) null else { { Screen.EqualizerSettings.navigate(navController) } },
-                ) {
-                    Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        SfIcon("slider.vertical.3", contentDescription = null)
-                        Text(stringResource(R.string.equalizer), modifier = Modifier.weight(1f).padding(horizontal = 14.dp))
-                        SfIcon("chevron.forward", contentDescription = null, tint = LocalGlassColors.current.separator, size = 16.dp)
-                    }
-                }
-                ToggleRow(stringResource(R.string.loop_playback), "arrow.trianglehead.2.clockwise.rotate.90", loopPlayback, onLoopPlaybackChange)
-                ToggleRow(
+                GlasmioListRow(
+                    title = stringResource(R.string.equalizer),
+                    systemName = "slider.vertical.3",
+                    enabled = !usbBitPerfect,
+                    onClick = { Screen.EqualizerSettings.navigate(navController) },
+                )
+                SettingsToggleRow(stringResource(R.string.loop_playback), "arrow.trianglehead.2.clockwise.rotate.90", loopPlayback, onLoopPlaybackChange)
+                SettingsToggleRow(
                     stringResource(R.string.allow_concurrent_playback), "waveform",
                     allowConcurrentPlayback, onAllowConcurrentPlaybackChange,
                 )
-                ToggleRow(
+                SettingsToggleRow(
                     stringResource(R.string.cloud_shuffle), "shuffle", cloudShuffle, onCloudShuffleChange,
                     description = stringResource(R.string.cloud_shuffle_description),
                 )
-                ToggleRow(stringResource(R.string.skip_unavailable), "waveform.slash", noAudioSource, onNoAudioSourceChange)
-                ToggleRow(stringResource(R.string.previous_behavior), "backward.fill", previousPlayback, onPreviousPlaybackChange)
-                ToggleRow(
+                SettingsToggleRow(stringResource(R.string.skip_unavailable), "waveform.slash", noAudioSource, onNoAudioSourceChange)
+                SettingsToggleRow(stringResource(R.string.previous_behavior), "backward.fill", previousPlayback, onPreviousPlaybackChange)
+                SettingsToggleRow(
                     stringResource(R.string.restore_playback_position), "arrow.counterclockwise",
                     restorePlaybackPosition, onRestorePlaybackPositionChange,
                     description = stringResource(R.string.restore_playback_position_description),
                 )
-                ToggleRow(
+                SettingsToggleRow(
                     stringResource(R.string.restore_playback_state), "play.fill",
                     restorePlaybackState, onRestorePlaybackStateChange,
                     description = stringResource(R.string.restore_playback_state_description),
                 )
                 ValueRow(stringResource(R.string.music_quality), "waveform") {
-                    GlasmioPopUpButton(
+                    MeiloXPopUpButton(
                         selected = musicQuality,
                         items = MusicQuality.entries,
                         onSelected = { quality ->
@@ -198,7 +178,7 @@ fun PlaySetting(
                         stringResource(usbAudioStatus.labelResource()) + "\n" + stringResource(R.string.audio_output_usb_description)
                     } else null,
                 ) {
-                    GlasmioPopUpButton(
+                    MeiloXPopUpButton(
                         selected = audioOutputMode,
                         items = audioOutputModes,
                         onSelected = onAudioOutputModeChange,
@@ -210,7 +190,7 @@ fun PlaySetting(
         item {
             SettingsGroup(stringResource(R.string.notification_controls)) {
                 ValueRow(stringResource(R.string.notification_left_action), notificationLeftAction.systemName) {
-                    GlasmioPopUpButton(
+                    MeiloXPopUpButton(
                         selected = notificationLeftAction,
                         items = NotificationAction.entries,
                         onSelected = { action ->
@@ -221,7 +201,7 @@ fun PlaySetting(
                     )
                 }
                 ValueRow(stringResource(R.string.notification_right_action), notificationRightAction.systemName) {
-                    GlasmioPopUpButton(
+                    MeiloXPopUpButton(
                         selected = notificationRightAction,
                         items = NotificationAction.entries,
                         onSelected = { action ->
@@ -232,20 +212,12 @@ fun PlaySetting(
                     )
                 }
                 if (notificationLeftAction == NotificationAction.FloatingLyrics || notificationRightAction == NotificationAction.FloatingLyrics) {
-                    GlasmioCard(
-                        Modifier.fillMaxWidth(),
+                    GlasmioListRow(
+                        title = stringResource(R.string.notification_floating_lyrics_background_permission),
+                        subtitle = floatingLyricsPermissionDescription,
+                        systemName = "text.rectangle",
                         onClick = { openFloatingLyricsPermissionSettings(context) },
-                    ) {
-                        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            SfIcon("text.rectangle", contentDescription = null)
-                            Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-                                Text(stringResource(R.string.notification_floating_lyrics_background_permission))
-                                Text(
-                                    floatingLyricsPermissionDescription,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
+                        trailing = {
                             Text(
                                 stringResource(
                                     if (floatingLyricsBackgroundAllowed) R.string.notification_floating_lyrics_permission_allowed
@@ -253,14 +225,14 @@ fun PlaySetting(
                                 ),
                                 color = MaterialTheme.colorScheme.primary,
                             )
-                        }
-                    }
+                        },
+                    )
                 }
             }
         }
         item {
             SettingsGroup(stringResource(R.string.automix)) {
-                ToggleRow(
+                SettingsToggleRow(
                     stringResource(R.string.automix_enabled), "waveform.path", autoMixEnabled, onAutoMixEnabledChange,
                     enabled = !usbBitPerfect,
                 )
@@ -268,11 +240,10 @@ fun PlaySetting(
         }
         if (autoMixEnabled && !usbBitPerfect) {
             item {
-                io.github.neoruaa.glasmio.ui.GlasmioGroupedList {
-                    GlasmioSegmentedControl(
+                GlasmioGroupedList {
+                    SegmentedRow(
                         items = listOf(AutoMixMode.Smart to stringResource(R.string.automix_smart), AutoMixMode.Fixed to stringResource(R.string.automix_fixed)),
                         selected = autoMixMode, onSelected = onAutoMixModeChange,
-                        modifier = Modifier.fillMaxWidth().padding(10.dp),
                     )
                     SliderRow(
                         title = stringResource(R.string.automix_duration, autoMixDuration.roundToInt()),
@@ -283,25 +254,22 @@ fun PlaySetting(
                             onAutoMixDurationChange(autoMixDurationPreview ?: storedAutoMixDuration)
                         },
                     )
-                    GlasmioSegmentedControl(
+                    SegmentedRow(
                         items = listOf(
                             AutoMixFadeCurve.EqualPower to stringResource(R.string.fade_equal_power),
                             AutoMixFadeCurve.Smooth to stringResource(R.string.fade_smooth),
                             AutoMixFadeCurve.Linear to stringResource(R.string.fade_linear),
                         ), selected = fadeCurve, onSelected = onFadeCurveChange,
-                        modifier = Modifier.fillMaxWidth().padding(10.dp),
                     )
-                    GlasmioSegmentedControl(
+                    SegmentedRow(
                         items = listOf(4, 8, 16).map { it to stringResource(R.string.automix_bars, it) },
                         selected = transitionBars, onSelected = onTransitionBarsChange,
-                        modifier = Modifier.fillMaxWidth().padding(10.dp),
                     )
-                    GlasmioSegmentedControl(
+                    SegmentedRow(
                         items = listOf(0, 2, 4, 8).map { it to if (it == 0) stringResource(R.string.automix_tail_none) else stringResource(R.string.automix_tail_bars, it) },
                         selected = tailCutBars, onSelected = onTailCutBarsChange,
-                        modifier = Modifier.fillMaxWidth().padding(10.dp),
                     )
-                    ToggleRow(stringResource(R.string.tempo_matching), "waveform.path", tempoMatching, onTempoMatchingChange)
+                    SettingsToggleRow(stringResource(R.string.tempo_matching), "waveform.path", tempoMatching, onTempoMatchingChange)
                     if (tempoMatching) SliderRow(
                         title = stringResource(R.string.maximum_tempo_adjustment, maximumTempo.roundToInt()),
                         value = maximumTempo,
@@ -338,67 +306,24 @@ fun PlaySetting(
 }
 
 @Composable
-private fun SettingsHeading(title: String) {
-    Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 12.dp, start = 4.dp))
-}
+private fun ValueRow(title: String, symbol: String, description: String? = null, value: @Composable () -> Unit) = GlasmioListRow(
+    title = title,
+    subtitle = description,
+    systemName = symbol,
+    trailing = value,
+)
 
 @Composable
-private fun ToggleRow(
-    title: String,
-    symbol: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    description: String? = null,
-    enabled: Boolean = true,
-) {
-    GlasmioCard(
-        Modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.38f),
-        onClick = if (enabled) { { onCheckedChange(!checked) } } else null,
-    ) {
-        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            SfIcon(symbol, contentDescription = null)
-            Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-                Text(title)
-                if (description != null) {
-                    Text(
-                        description,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            GlasmioSwitch(checked, onCheckedChange, enabled = enabled)
-        }
-    }
-}
-
-@Composable
-private fun ValueRow(title: String, symbol: String, description: String? = null, value: @Composable () -> Unit) {
-    GlasmioCard(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(horizontal = 14.dp, vertical = if (description == null) 0.dp else 14.dp)) {
-            Row(
-                Modifier.heightIn(min = if (description == null) 52.dp else 0.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                SfIcon(symbol, contentDescription = null)
-                Text(
-                    title,
-                    modifier = Modifier.weight(1f)
-                        .padding(horizontal = 14.dp, vertical = if (description == null) 14.dp else 0.dp),
-                )
-                value()
-            }
-            if (description != null) {
-                Text(
-                    description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 8.dp),
-                )
-            }
-        }
-    }
-}
+private fun <T> SegmentedRow(items: List<Pair<T, String>>, selected: T, onSelected: (T) -> Unit) = GlasmioListRow(
+    titleContent = {
+        GlasmioSegmentedControl(
+            items = items,
+            selected = selected,
+            onSelected = onSelected,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    },
+)
 
 private fun AudioOutputMode.labelResource(): Int = when (this) {
     AudioOutputMode.AudioTrack -> R.string.audio_output_audiotrack
@@ -424,16 +349,13 @@ private fun SliderRow(
     range: ClosedFloatingPointRange<Float>,
     onValueChangeFinished: () -> Unit,
 ) {
-    GlasmioCard(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(14.dp)) {
-            Text(title)
-            GlasmioSlider(
-                value,
-                onValueChange,
-                modifier = Modifier.fillMaxWidth(),
-                valueRange = range,
-                onValueChangeFinished = onValueChangeFinished,
-            )
-        }
+    SettingsSliderRow(title = title) {
+        GlasmioSlider(
+            value,
+            onValueChange,
+            modifier = Modifier.fillMaxWidth(),
+            valueRange = range,
+            onValueChangeFinished = onValueChangeFinished,
+        )
     }
 }

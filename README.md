@@ -4,9 +4,9 @@
 
 <img src="./screenshot/logo.png" width="120px" style="border-radius:12px"/>
 
-### 一个基于 Mei 改造的高仿 Apple Music 风格网易云音乐 Android 客户端
+### 一个精仿 AppleMusic 的多音源 Android 音乐客户端
 
-![Android](https://img.shields.io/badge/Platform-Android-green?logo=android)
+![Android 12 or later](https://img.shields.io/badge/Android-12%2B-3DDC84?logo=android&amp;logoColor=white)
 ![Jetpack Compose](https://img.shields.io/badge/UI-Jetpack%20Compose-blue)
 ![License](https://img.shields.io/badge/License-GPLv3-orange)
 ![Status](https://img.shields.io/badge/Development-In%20Progress-yellow)
@@ -15,21 +15,23 @@
 
 ---
 
+Language: **中文** | [English](./README_en-US.md) | [日本語](./README_ja-JP.md)
+
 ## 项目简介
 
-MeiloX 是一个基于 [Mei](https://github.com/ljyh223/Mei) 改造的第三方网易云音乐客户端，使用 **Jetpack Compose** 构建，尝试把 iOS 27 的层次感、液态玻璃和沉浸式播放器体验带到 Android 上。
+MeiloX 是一个基于 [Mei](https://github.com/ljyh223/Mei) 打造的多音源音乐客户端，默认安装可移除的网易云音源，使用 **Jetpack Compose** 构建，尝试把 iOS 27 下 AppleMusic 的体验带到 Android 上。
 
-项目重点放在三个方向：
+项目特色：
 
-- 用 iOS 风格的页面结构重新组织网易云音乐内容；
-- 用 Liquid Glass、动态背景和专辑封面让播放过程更有沉浸感；
-- 保留网易云音乐的搜索、歌单、歌词和个人资料等使用习惯。
+- 这是你能在安卓上用到的**最** iOS 的应用，没有之一；
+- 这是**首个**支持某特定音源完整移动端协议的三方客户端；
+- 支持拓展各种自定义音源。
 
-> MeiloX 是非官方的个人开源项目，不隶属于网易云音乐或 Apple；项目本身不提供音乐资源，音乐内容及相关版权归其权利人所有。
+> MeiloX 是非官方的个人开源项目，不隶属于各音源公司或 Apple；项目本身不提供音乐资源，音乐内容及相关版权归其权利人所有。
 
 ## 功能概览
 
-- 网易云音乐 Cookie 登录与账号信息展示；
+- 特定音源的 Cookie/Mobile 完整协议登录与账号信息展示；
 - 搜索歌曲、专辑、歌手和歌单；
 - 播放队列、随机播放、循环播放和定时停止；
 - 播放历史、喜欢的音乐、歌单管理和本地收藏；
@@ -37,18 +39,12 @@ MeiloX 是一个基于 [Mei](https://github.com/ljyh223/Mei) 改造的第三方�
 - 逐字歌词与多语言歌词展示；
 - Apple Music 风格全屏播放器、迷你播放器和歌词浮窗；
 - 浅色/深色主题、动态专辑背景和 Liquid Glass 交互效果。
+- 默认安装且可移除的网易云音源，支持拓展三方音源，以及按用户顺序自动切换播放音源。
+- [插件市场](https://github.com/MeiloX/MeiloX-Source-Registry)、启动版本检查和自动更新，支持开发者提交 PR 上架。
 
-功能仍在持续调整中，实际可用范围会随版本和网易云音乐接口状态变化。
+功能仍在持续调整中，实际可用范围会随版本和音乐源接口状态变化。
 
-## Build from source
-
-Use JDK 21 and Android SDK 37.0. Until the first Glasmio release is published, build with the same source revision pinned in CI:
-
-```sh
-git clone https://github.com/NEORUAA/Glasmio.git ../Glasmio
-git -C ../Glasmio checkout cf57af9c63b7e7a27ee9c12b1602dc3d59df6b54
-./gradlew -Pglasmio.source=true :app:assembleDebug
-```
+音源的导入、配置和切换方式见 [音源使用](docs/music-sources.md)。开发者可参考 [插件规范与 SDK](docs/source-plugin-spec.md) 和 [架构与兼容迁移](docs/multi-source-architecture.md)。
 
 ## Android Auto 开发与测试
 
@@ -113,13 +109,12 @@ MeiloX 的界面、歌词和底层能力受以下项目启发或直接使用其�
 
 - [Mei](https://github.com/ljyh223/Mei)：上游 Android 项目与基础能力；
 - [MeloX](https://github.com/youshen2/MeloX)：iOS 版参考实现与产品方向；
-- [Glasmio](https://github.com/NEORUAA/Glasmio)：共享的 iOS 风格组件与液态玻璃界面库；
+- [Glasmio](https://github.com/NEORUAA/Glasmio)：高质量的 iOS 动画与界面库；
 - [amll-ttml-db](https://github.com/Steve-xmh/amll-ttml-db)：高质量逐字歌词数据；
 - [accompanist-lyrics-ui](https://github.com/6xingyv/accompanist-lyrics-ui)：歌词模型与渲染组件；
 - [Lyricon](https://github.com/tomakino/lyricon)：词幕 Provider SDK；
 - [SuperLyricApi](https://github.com/HChenX/SuperLyricApi)：歌词共享 SDK；
-- [ColorOS Live Lyrics Bridge](https://github.com/Andrea-lyz/ColorOS-Live-Lyrics-Bridge)：ColorOS 锁屏歌词接口；
-- [AndroidLiquidGlass / Backdrop](https://github.com/Kyant0/AndroidLiquidGlass)：Compose Multiplatform 流体玻璃效果。
+- [ColorOS Live Lyrics Bridge](https://github.com/Andrea-lyz/ColorOS-Live-Lyrics-Bridge)：ColorOS 锁屏歌词接口。
 
 ## 许可证与第三方声明
 
@@ -129,7 +124,7 @@ MeiloX 主体代码以 [GNU General Public License v3](LICENSE) 发布。MeiloX 
 
 - [Mei](https://github.com/ljyh223/Mei) 的上游代码遵循 Apache License 2.0；
 - [MeloX](https://github.com/youshen2/MeloX) 的相关参考代码遵循其项目的 GPLv3 条款；
-- [AndroidLiquidGlass / Backdrop](https://github.com/Kyant0/AndroidLiquidGlass) 相关依赖遵循 Apache License 2.0；
+- [Glasmio](https://github.com/NEORUAA/Glasmio) 遵循 Apache License 2.0，其保留的第三方代码来源与署名见 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES)；
 - [amll-ttml-db](https://github.com/Steve-xmh/amll-ttml-db) 与 [accompanist-lyrics-ui](https://github.com/6xingyv/accompanist-lyrics-ui) 遵循各自仓库公布的许可证和署名要求；
 - BeatNet 模型、音频指纹运行时、ONNX Runtime、PV Tool 衍生内容及其它随项目分发的组件，遵循其各自的许可证、版权声明和再分发限制。
 
@@ -137,62 +132,77 @@ MeiloX 主体代码以 [GNU General Public License v3](LICENSE) 发布。MeiloX 
 
 ## 软件界面预览
 
-以下预览来自 [`screenshot/2026-08-22`](./screenshot/2026-08-22/)，同时展示浅色、深色和播放器界面。
-
-### 浅色界面
-
-<table>
+<table width="100%">
   <tr>
-    <td><img src="./screenshot/2026-08-22/light_Screenshot_2026-08-22-09-47-44-801_com.neoruaa.meilox.jpg" width="200" alt="Light mode 01"></td>
-    <td><img src="./screenshot/2026-08-22/light_Screenshot_2026-08-22-10-31-11-383_com.neoruaa.meilox.jpg" width="200" alt="Light mode 07"></td>
-    <td><img src="./screenshot/2026-08-22/light_Screenshot_2026-08-22-10-06-44-461_com.neoruaa.meilox.jpg" width="200" alt="Light mode 04"></td>
-    <td><img src="./screenshot/2026-08-22/light_Screenshot_2026-08-22-10-05-43-651_com.neoruaa.meilox.jpg" width="200" alt="Light mode 02"></td>
+    <td width="25%"><img src="./screenshot/2026-11-16/player/Screenshot_2026-11-16-12-17-40-602_com.neoruaa.meilox.jpg" width="100%" alt="Player screenshot 1"></td>
+    <td width="25%"><img src="./screenshot/2026-11-16/player/Screenshot_2026-11-16-12-20-48-527_com.neoruaa.meilox.jpg" width="100%" alt="Player screenshot 2"></td>
+    <td width="25%"><img src="./screenshot/2026-11-16/player/Screenshot_2026-11-16-12-20-04-075_com.neoruaa.meilox.jpg" width="100%" alt="Player screenshot 3"></td>
+    <td width="25%"><img src="./screenshot/2026-11-16/player/Screenshot_2026-11-16-12-22-45-066_com.neoruaa.meilox.jpg" width="100%" alt="Player screenshot 4"></td>
   </tr>
   <tr>
-    <td><img src="./screenshot/2026-08-22/light_Screenshot_2026-08-22-10-13-55-779_com.neoruaa.meilox.jpg" width="200" alt="Light mode 05"></td>
-    <td><img src="./screenshot/2026-08-22/light_Screenshot_2026-08-22-10-14-22-986_com.neoruaa.meilox.jpg" width="200" alt="Light mode 06"></td>
-    <td><img src="./screenshot/2026-08-22/light_Screenshot_2026-08-22-10-06-04-617_com.neoruaa.meilox.jpg" width="200" alt="Light mode 03"></td>
-    <td><img src="./screenshot/2026-08-22/light_Screenshot_2026-08-22-10-33-30-925_com.neoruaa.meilox.jpg" width="200" alt="Light mode 08"></td>
+    <td colspan="3" width="75%"><img src="./screenshot/2026-11-16/ui/pad/Screenshot_2026-11-16-13-36-58-88_b4ebea482d4eb8966c92221d11addacb.jpg" width="100%" alt="Tablet player screenshot"></td>
+    <td width="25%"><img src="./screenshot/2026-11-16/player/Screenshot_2026-11-16-12-25-00-174_com.neoruaa.meilox.jpg" width="100%" alt="Player screenshot 5"></td>
   </tr>
 </table>
 
-### 深色界面
-
 <table>
   <tr>
-    <td><img src="./screenshot/2026-08-22/dark_Screenshot_2026-08-22-10-17-19-250_com.neoruaa.meilox.jpg" width="200" alt="Dark mode 02"></td>
-    <td><img src="./screenshot/2026-08-22/dark_Screenshot_2026-08-22-10-28-56-966_com.neoruaa.meilox.jpg" width="200" alt="Dark mode 07"></td>
-    <td><img src="./screenshot/2026-08-22/dark_Screenshot_2026-08-22-10-19-07-140_com.neoruaa.meilox.jpg" width="200" alt="Dark mode 06"></td>
-    <td><img src="./screenshot/2026-08-22/dark_Screenshot_2026-08-22-10-17-04-531_com.neoruaa.meilox.jpg" width="200" alt="Dark mode 01"></td>
+    <td><img src="./screenshot/2026-11-16/ui/phone/Screenshot_2026-11-16-11-52-19-696_com.neoruaa.meilox.jpg" width="200" alt="Phone screenshot 1"></td>
+    <td><img src="./screenshot/2026-11-16/ui/phone/Screenshot_2026-11-16-11-53-11-793_com.neoruaa.meilox.jpg" width="200" alt="Phone screenshot 2"></td>
+    <td><img src="./screenshot/2026-11-16/ui/phone/Screenshot_2026-11-16-11-55-37-127_com.neoruaa.meilox.jpg" width="200" alt="Phone screenshot 3"></td>
+    <td><img src="./screenshot/2026-11-16/ui/phone/Screenshot_2026-11-16-12-00-51-927_com.neoruaa.meilox.jpg" width="200" alt="Phone screenshot 4"></td>
   </tr>
   <tr>
-    <td><img src="./screenshot/2026-08-22/dark_Screenshot_2026-08-22-10-17-59-681_com.neoruaa.meilox.jpg" width="200" alt="Dark mode 04"></td>
-    <td><img src="./screenshot/2026-08-22/dark_Screenshot_2026-08-22-10-34-42-884_com.neoruaa.meilox.jpg" width="200" alt="Dark mode 08"></td>
-    <td><img src="./screenshot/2026-08-22/dark_Screenshot_2026-08-22-10-17-30-088_com.neoruaa.meilox.jpg" width="200" alt="Dark mode 03"></td>
-    <td><img src="./screenshot/2026-08-22/dark_Screenshot_2026-08-22-10-18-09-075_com.neoruaa.meilox.jpg" width="200" alt="Dark mode 05"></td>
+    <td><img src="./screenshot/2026-11-16/ui/phone/Screenshot_2026-11-16-12-02-20-868_com.neoruaa.meilox.jpg" width="200" alt="Phone screenshot 5"></td>
+    <td><img src="./screenshot/2026-11-16/ui/phone/Screenshot_2026-11-16-12-16-08-010_com.neoruaa.meilox.jpg" width="200" alt="Phone screenshot 6"></td>
+    <td><img src="./screenshot/2026-11-16/ui/phone/Screenshot_2026-11-16-12-07-37-859_com.neoruaa.meilox.jpg" width="200" alt="Phone screenshot 7"></td>
+    <td><img src="./screenshot/2026-11-16/ui/phone/Screenshot_2026-11-16-12-09-58-456_com.neoruaa.meilox.jpg" width="200" alt="Phone screenshot 8"></td>
+  </tr>
+  <tr>
+    <td><img src="./screenshot/2026-11-16/ui/phone/Screenshot_2026-11-16-12-04-02-421_com.neoruaa.meilox.jpg" width="200" alt="Phone screenshot 9"></td>
+    <td><img src="./screenshot/2026-11-16/ui/phone/Screenshot_2026-11-16-12-11-54-815_com.neoruaa.meilox.jpg" width="200" alt="Phone screenshot 10"></td>
+    <td><img src="./screenshot/2026-11-16/ui/phone/Screenshot_2026-11-16-12-13-27-264_com.neoruaa.meilox.jpg" width="200" alt="Phone screenshot 11"></td>
+    <td><img src="./screenshot/2026-11-16/ui/phone/Screenshot_2026-11-16-12-13-58-153_com.neoruaa.meilox.jpg" width="200" alt="Phone screenshot 12"></td>
   </tr>
 </table>
 
-### 播放器与歌词
-
 <table>
   <tr>
-    <td><img src="./screenshot/2026-08-22/player_Screenshot_2026-08-22-10-12-05-012_com.neoruaa.meilox.jpg" width="200" alt="Player 02"></td>
-    <td><img src="./screenshot/2026-08-22/player_Screenshot_2026-08-22-10-11-20-597_com.neoruaa.meilox.jpg" width="200" alt="Player 01"></td>
-    <td><img src="./screenshot/2026-08-22/player_Screenshot_2026-08-22-10-16-34-746_com.neoruaa.meilox.jpg" width="200" alt="Player 03"></td>
-    <td><img src="./screenshot/2026-08-22/player_Screenshot_2026-08-22-10-16-52-289_com.neoruaa.meilox.jpg" width="200" alt="Player 04"></td>
-    <td><img src="./screenshot/2026-08-22/player_Screenshot_2026-08-22-10-21-10-403_com.neoruaa.meilox.jpg" width="200" alt="Player 05"></td>
+    <td><img src="./screenshot/2026-11-16/ui/pad/Screenshot_2026-11-16-13-45-46-10_b4ebea482d4eb8966c92221d11addacb.jpg" width="320" alt="Tablet screenshot 1"></td>
+    <td><img src="./screenshot/2026-11-16/ui/pad/Screenshot_2026-11-16-13-42-08-96_b4ebea482d4eb8966c92221d11addacb.jpg" width="320" alt="Tablet screenshot 2"></td>
+  </tr>
+  <tr>
+    <td><img src="./screenshot/2026-11-16/ui/pad/Screenshot_2026-11-16-13-37-33-42_b4ebea482d4eb8966c92221d11addacb.jpg" width="320" alt="Tablet screenshot 3"></td>
+    <td><img src="./screenshot/2026-11-16/ui/pad/Screenshot_2026-11-16-13-35-15-01_b4ebea482d4eb8966c92221d11addacb.jpg" width="320" alt="Tablet screenshot 4"></td>
   </tr>
 </table>
+
+## 从源码构建
+
+使用 JDK 21 和 Android SDK 37.1。默认从同级 `../Glasmio` 构建最新源码：
+
+```sh
+git clone https://github.com/NEORUAA/Glasmio.git ../Glasmio
+./gradlew :app:assembleDebug
+```
+
+需要使用最新已发布的 Maven 包时，可显式关闭源码替换：
+
+```sh
+./gradlew -Pglasmio.source=false -Pglasmio.version=latest.release :app:assembleDebug
+```
+
+Glasmio 的渲染器、导航视口绑定和 MiniPlayer 原生附件动画说明见
+[Glasmio 集成文档](docs/glasmio-integration.md)。
 
 ## 免责声明
 
-本项目仅用于学习、研究和个人使用。使用本项目访问网易云音乐服务时，请遵守当地法律法规、网易云音乐服务条款及相关版权要求。项目维护者不对第三方服务的可用性、账号状态或音乐内容承担责任。
+本项目仅用于学习、研究和个人使用。使用本项目访问各三方音源提供的服务时，请遵守当地法律法规、音乐服务条款及相关版权要求。项目维护者不对第三方服务的可用性、账号状态或音乐内容承担责任。
 
 如果你发现侵权内容、许可证遗漏或不准确的第三方声明，欢迎通过 [Issues](https://github.com/NEORUAA/MeiloX/issues) 联系维护者。
 
 <div align="center">
 
-Made with Jetpack Compose · MeiloX
+**Made with Jetpack Compose ♥ MeiloX**
 
 </div>

@@ -5,7 +5,9 @@ import android.content.Context
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
+import android.net.Uri
 import android.os.Build
+import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import androidx.room.withTransaction
 import com.ljyh.mei.data.model.room.Song
@@ -19,6 +21,9 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.withLock
 import java.io.File
+import java.io.FileDescriptor
+import java.io.FileNotFoundException
+import java.io.IOException
 
 data class LocalScanState(
     val isScanning: Boolean = false,
@@ -33,7 +38,11 @@ data class LocalScanState(
     val progress: Float get() = if (total > 0) scanned.toFloat() / total else 0f
 }
 
-internal class LocalLibraryScanner(private val context: Context, private val database: AppDatabase) {
+internal class LocalLibraryScanner(
+    private val context: Context,
+    private val database: AppDatabase,
+    private val openAudio: (Uri) -> ParcelFileDescriptor? = { context.contentResolver.openFileDescriptor(it, "r") },
+) {
     suspend fun scan(onProgress: (LocalScanState) -> Unit): LocalScanState = withContext(Dispatchers.IO) {
         val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
@@ -52,6 +61,7 @@ internal class LocalLibraryScanner(private val context: Context, private val dat
         )
         var state = LocalScanState(isScanning = true)
         onProgress(state)
+        val unverifiedPaths = database.songDao().getScannedPaths("$collection/").toMutableSet()
         val cursor = context.contentResolver.query(
             collection, projection,
             "${MediaStore.Audio.Media.IS_PENDING} = 0 AND ${MediaStore.Audio.Media.SIZE} > 0 AND ${MediaStore.Audio.Media.DURATION} > 0",
@@ -70,13 +80,10 @@ internal class LocalLibraryScanner(private val context: Context, private val dat
                     val path = uri.toString()
                     val legacyPath = text(MediaStore.Audio.Media.DATA)
                     val localId = "local_$mediaId"
-                    val known = database.songDao().getByPath(path)
-                        ?: legacyPath.takeIf(String::isNotBlank)?.let { database.songDao().getByPath(it) }
-                        ?: database.songDao().getById(localId)
                     val displayName = text(MediaStore.Audio.Media.DISPLAY_NAME)
                     val fileFormat = displayName.substringAfterLast('.', "").lowercase().takeIf(String::isNotBlank)
                     val albumId = number(MediaStore.Audio.Media.ALBUM_ID)
-                    var scanned = Song(
+                    val indexed = Song(
                         id = localId,
                         title = text(MediaStore.Audio.Media.TITLE).ifBlank { displayName.substringBeforeLast('.') },
                         artist = text(MediaStore.Audio.Media.ARTIST).takeUnless { it.isBlank() || it == "<unknown>" }
@@ -90,7 +97,14 @@ internal class LocalLibraryScanner(private val context: Context, private val dat
                         fileFormat = fileFormat,
                         folderPath = legacyPath.substringBeforeLast('/', "").takeIf(String::isNotBlank),
                     )
-                    scanned = readMetadata(scanned, uri, readArtwork = known?.cover.isNullOrBlank())
+                    // MediaStore may still list a deleted file. Only tags are optional.
+                    val scanned = openAudio(uri)?.use { audio ->
+                        unverifiedPaths.remove(path)
+                        val known = database.songDao().getByPath(path)
+                            ?: legacyPath.takeIf(String::isNotBlank)?.let { database.songDao().getByPath(it) }
+                            ?: database.songDao().getById(localId)
+                        readMetadata(indexed, audio.fileDescriptor, readArtwork = known?.cover.isNullOrBlank())
+                    } ?: throw IOException("Media provider returned no descriptor")
                     currentCoroutineContext().ensureActive()
                     localAudioPublicationMutex.withLock {
                         val available = context.contentResolver.query(
@@ -113,6 +127,8 @@ internal class LocalLibraryScanner(private val context: Context, private val dat
                     }
                 } catch (error: CancellationException) {
                     throw error
+                } catch (_: SecurityException) {
+                    state = state.copy(skipped = state.skipped + 1, error = "部分音频没有读取权限")
                 } catch (_: Exception) {
                     state = state.copy(skipped = state.skipped + 1)
                 }
@@ -120,14 +136,38 @@ internal class LocalLibraryScanner(private val context: Context, private val dat
                 onProgress(state)
             }
         }
+        reconcileMissingAudio(unverifiedPaths)
         state.copy(isScanning = false, message = "扫描完成，新增 ${state.added} 首歌曲").also(onProgress)
     }
 
-    private fun readMetadata(song: Song, uri: android.net.Uri, readArtwork: Boolean): Song {
+    private suspend fun reconcileMissingAudio(paths: Set<String>) {
+        // The scan filters out pending and unindexed audio. Verify absence before detaching a path.
+        val missing = paths.filter { path ->
+            currentCoroutineContext().ensureActive()
+            try {
+                openAudio(Uri.parse(path))?.close()
+                false
+            } catch (_: FileNotFoundException) {
+                true
+            } catch (_: SecurityException) {
+                false
+            } catch (_: IOException) {
+                false
+            }
+        }
+        if (missing.isEmpty()) return
+        localAudioPublicationMutex.withLock {
+            database.withTransaction {
+                for (path in missing) database.songDao().clearScannedPath(path)
+            }
+        }
+    }
+
+    private fun readMetadata(song: Song, fd: FileDescriptor, readArtwork: Boolean): Song {
         var result = song
         val retriever = MediaMetadataRetriever()
         try {
-            retriever.setDataSource(context, uri)
+            retriever.setDataSource(fd)
             fun metadata(key: Int) = retriever.extractMetadata(key)?.trim()?.takeIf(String::isNotBlank)
             val cover = (if (readArtwork) retriever.embeddedPicture else null)?.let { bytes ->
                 val directory = File(context.filesDir, "local-artwork").apply { mkdirs() }
@@ -142,6 +182,8 @@ internal class LocalLibraryScanner(private val context: Context, private val dat
                     ?: song.duration,
                 bitrate = metadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull()?.takeIf { it > 0 },
             )
+        } catch (error: CancellationException) {
+            throw error
         } catch (_: Exception) {
             // Keep MediaStore facts when an optional tag parser rejects the format.
         } finally {
@@ -149,7 +191,7 @@ internal class LocalLibraryScanner(private val context: Context, private val dat
         }
         val extractor = MediaExtractor()
         try {
-            extractor.setDataSource(context, uri, null)
+            extractor.setDataSource(fd)
             for (index in 0 until extractor.trackCount) {
                 val format = extractor.getTrackFormat(index)
                 if (format.getString(MediaFormat.KEY_MIME)?.startsWith("audio/") != true) continue
@@ -162,6 +204,8 @@ internal class LocalLibraryScanner(private val context: Context, private val dat
                 )
                 break
             }
+        } catch (error: CancellationException) {
+            throw error
         } catch (_: Exception) {
             // Technical information is optional; the file remains available for playback.
         } finally {

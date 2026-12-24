@@ -29,6 +29,15 @@ internal fun Player.playbackOrderIndices(shuffle: Boolean = shuffleModeEnabled):
     return result
 }
 
+/** Applies the previous-button preference without changing the transport's play/pause policy. */
+internal fun Player.seekToPreviousTrack(restartAfterThreeSeconds: Boolean) {
+    if (restartAfterThreeSeconds && currentPosition > 3_000L || !hasPreviousMediaItem()) {
+        if (currentMediaItemIndex in 0 until mediaItemCount) seekTo(currentMediaItemIndex, 0L)
+    } else {
+        seekToPreviousMediaItem()
+    }
+}
+
 /** Returns the next automatic transition, including repeat-one and repeat-all behavior. */
 internal fun Player.nextPlaybackMediaItemIndex(): Int {
     val timeline = currentTimeline

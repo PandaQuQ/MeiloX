@@ -6,6 +6,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
+import androidx.room.Upsert
 import com.ljyh.mei.data.model.room.AlbumArtistCrossRef
 import com.ljyh.mei.data.model.room.AlbumEntity
 import com.ljyh.mei.data.model.room.AlbumWithArtists
@@ -15,6 +16,7 @@ import com.ljyh.mei.data.model.room.CachedLyric
 import com.ljyh.mei.data.model.room.HistoryItem
 import com.ljyh.mei.data.model.room.Like
 import com.ljyh.mei.data.model.room.PlaybackHistory
+import com.ljyh.mei.data.model.room.QQSong
 import com.ljyh.mei.data.model.room.Song
 import kotlinx.coroutines.flow.Flow
 
@@ -47,7 +49,7 @@ interface LikeDao {
 
 @Dao
 interface HistoryDao {
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun insertOrUpdateSong(song: Song)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -66,6 +68,36 @@ interface HistoryDao {
         ORDER BY history.playedAt DESC
     """)
     fun getHistory(): Flow<List<HistoryItem>>
+
+    @Query("""
+        SELECT song.*, history.historyId, history.playedAt
+        FROM playback_history AS history
+        INNER JOIN song ON history.songId = song.id
+        ORDER BY history.playedAt DESC, history.historyId DESC
+        LIMIT :limit OFFSET :offset
+    """)
+    suspend fun getRecentHistory(limit: Int, offset: Int): List<HistoryItem>
+
+    @Query("""
+        SELECT song.*
+        FROM (
+            SELECT songId, MAX(playedAt) AS latest
+            FROM playback_history
+            GROUP BY songId
+            ORDER BY latest DESC, songId
+            LIMIT :limit
+        ) AS recent
+        INNER JOIN song ON recent.songId = song.id
+        ORDER BY recent.latest DESC, recent.songId
+    """)
+    fun observeRecentSongs(limit: Int): Flow<List<Song>>
+
+    @Query("""
+        SELECT DISTINCT CAST(strftime('%d', playedAt / 1000, 'unixepoch', 'localtime') AS INTEGER)
+        FROM playback_history
+        WHERE playedAt >= :startTime AND playedAt < :endTime
+    """)
+    fun observeListeningDays(startTime: Long, endTime: Long): Flow<List<Int>>
 
     @Query("DELETE FROM playback_history")
     suspend fun clearHistory()
@@ -151,6 +183,16 @@ interface CachedLyricDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(lyric: CachedLyric)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertRecording(song: QQSong)
+
+    @Transaction
+    suspend fun insertWithRecording(lyric: CachedLyric, song: QQSong) {
+        require(lyric.songId == song.id && lyric.qqSongId == song.qid)
+        insertRecording(song)
+        insert(lyric)
+    }
 
     @Query("DELETE FROM cached_lyric WHERE songId = :songId")
     suspend fun delete(songId: String)

@@ -98,13 +98,17 @@ fun detailMenuItems(
     onSubscribe: () -> Unit,
     onRefresh: () -> Unit,
     subscriptionEnabled: Boolean = true,
+    showSubscriptionAction: Boolean = true,
 ): List<GlasmioCascadingMenuItem> {
-    return listOf(
+    return listOfNotNull(
         GlasmioCascadingMenuItem(downloadTitle, "arrow.down.circle", children = MusicQuality.entries.map { quality ->
             GlasmioCascadingMenuItem(stringResource(quality.labelRes), onClick = { onDownload(quality) })
         }),
         GlasmioCascadingMenuItem(stringResource(R.string.album_multi_select), "checklist", onClick = onSelect),
-        GlasmioCascadingMenuItem(subscriptionTitle, if (subscribed) "checkmark" else "plus", separatorBefore = true, enabled = subscriptionEnabled, onClick = onSubscribe),
+        if (showSubscriptionAction) GlasmioCascadingMenuItem(
+            subscriptionTitle, if (subscribed) "checkmark" else "plus", separatorBefore = true,
+            enabled = subscriptionEnabled, onClick = onSubscribe,
+        ) else null,
         GlasmioCascadingMenuItem(stringResource(R.string.album_refresh), "arrow.clockwise", onClick = onRefresh),
     )
 }

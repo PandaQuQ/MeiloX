@@ -50,14 +50,23 @@ internal class ExternalMediaPlayer(private val source: Player) : ForwardingSimpl
     override fun getState(): State {
         val state = super.getState()
         val mediaId = source.currentMediaItem?.mediaId
-        val title = lyric.takeIf { mediaId != null && mediaId == lyricMediaId }
+        val lyricTitle = lyric.takeIf { mediaId != null && mediaId == lyricMediaId }
         val artwork = artworkData.takeIf {
             mediaId != null && mediaId == artworkMediaId && state.currentMetadata.artworkUri == artworkUri
         }
-        if (title == null && artwork == null) return state
-        val metadata = state.currentMetadata.buildUpon().apply {
-            if (title != null) setTitle(title)
-            if (artwork != null && state.currentMetadata.artworkData == null) {
+        if (lyricTitle == null && artwork == null) return state
+        val original = state.currentMetadata
+        val metadata = original.buildUpon().apply {
+            if (lyricTitle != null) {
+                val originalTitle = original.title?.takeIf { it.isNotBlank() } ?: original.displayTitle
+                val songAndArtist = listOfNotNull(originalTitle, original.artist)
+                    .filter { it.isNotBlank() }.joinToString(" - ").ifEmpty { null }
+                setTitle(lyricTitle)
+                setDisplayTitle(lyricTitle)
+                setArtist(songAndArtist)
+                setSubtitle(songAndArtist)
+            }
+            if (artwork != null && original.artworkData == null) {
                 setArtworkData(artwork, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
             }
         }.build()
@@ -81,7 +90,9 @@ class StableDeckPlayer(
     private var released = false
     private var internalQueueUpdateDepth = 0
     internal var onQueueEdited: ((replaced: Boolean) -> Unit)? = null
+    internal var onQueueItemsAdded: ((List<MediaItem>) -> Unit)? = null
     internal var onSeekRequested: (() -> Unit)? = null
+    internal var restartOnPreviousAfterThreeSeconds = true
     internal var isExternalMediaRequest: (() -> Boolean)? = null
 
     internal fun <T> withInternalQueueUpdate(block: () -> T): T {
@@ -139,8 +150,9 @@ class StableDeckPlayer(
     }
 
     override fun handleAddMediaItems(index: Int, mediaItems: List<MediaItem>): ListenableFuture<*> {
-        notifyQueueEdit()
-        return super.handleAddMediaItems(index, mediaItems.map { it.withQueueEntryId() })
+        val additions = mediaItems.map { it.withQueueEntryId() }
+        if (internalQueueUpdateDepth == 0) onQueueItemsAdded?.invoke(additions)
+        return super.handleAddMediaItems(index, additions)
     }
 
     override fun handleRemoveMediaItems(fromIndex: Int, toIndex: Int): ListenableFuture<*> {
@@ -162,8 +174,11 @@ class StableDeckPlayer(
         toIndex: Int,
         mediaItems: List<MediaItem>,
     ): ListenableFuture<*> {
-        val sameEntries = toIndex - fromIndex == mediaItems.size && mediaItems.indices.all {
-            activeDeck.getMediaItemAt(fromIndex + it).mediaId == mediaItems[it].mediaId
+        val sameEntries = toIndex - fromIndex == mediaItems.size && mediaItems.indices.all { offset ->
+            val existing = activeDeck.getMediaItemAt(fromIndex + offset)
+            val replacement = mediaItems[offset]
+            existing.mediaId == replacement.mediaId || internalQueueUpdateDepth > 0 &&
+                existing.queueEntryId != null && existing.queueEntryId == replacement.queueEntryId
         }
         if (!sameEntries) notifyQueueEdit()
         val order = activeDeck.playbackOrderIndices(true)
@@ -222,26 +237,23 @@ class StableDeckPlayer(
         seekCommand: Int,
     ): ListenableFuture<*> {
         if (internalQueueUpdateDepth == 0) onSeekRequested?.invoke()
+        val skipsTrack = seekCommand == Player.COMMAND_SEEK_TO_PREVIOUS ||
+            seekCommand == Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM ||
+            seekCommand == Player.COMMAND_SEEK_TO_NEXT ||
+            seekCommand == Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM
+        val skipAfterError = skipsTrack && activeDeck.playerError != null
         val result = if (seekCommand == Player.COMMAND_SEEK_TO_PREVIOUS) {
-            if (activeDeck.hasPreviousMediaItem()) {
-                activeDeck.seekToPreviousMediaItem()
-            } else {
-                activeDeck.seekTo(0L)
-            }
+            activeDeck.seekToPreviousTrack(restartOnPreviousAfterThreeSeconds)
             Futures.immediateVoidFuture()
         } else {
             super.handleSeek(mediaItemIndex, positionMs, seekCommand)
         }
-        // External track selections start playback; in-track seeks retain the current state.
-        if (isExternalMediaRequest?.invoke() == true && activeDeck.mediaItemCount > 0 &&
-            (seekCommand == Player.COMMAND_SEEK_TO_PREVIOUS ||
-                seekCommand == Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM ||
-                seekCommand == Player.COMMAND_SEEK_TO_NEXT ||
-                seekCommand == Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM ||
-                seekCommand == Player.COMMAND_SEEK_TO_MEDIA_ITEM)
-        ) {
+        val externalSelection = (skipsTrack || seekCommand == Player.COMMAND_SEEK_TO_MEDIA_ITEM) &&
+            isExternalMediaRequest?.invoke() == true
+        if ((skipsTrack || externalSelection) && activeDeck.mediaItemCount > 0) {
+            // Seeking an idle ExoPlayer changes its index without starting the new source.
             if (activeDeck.playbackState == Player.STATE_IDLE) activeDeck.prepare()
-            activeDeck.play()
+            if (skipAfterError || externalSelection) activeDeck.play()
         }
         return result
     }

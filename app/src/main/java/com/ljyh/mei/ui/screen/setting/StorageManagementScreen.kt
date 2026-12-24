@@ -1,5 +1,6 @@
 package com.ljyh.mei.ui.screen.setting
 
+import com.ljyh.mei.ui.navigation.meiloxHeaderAction
 import com.ljyh.mei.ui.component.utils.rememberAlertContent
 import android.content.Context
 import android.net.Uri
@@ -9,11 +10,9 @@ import android.text.format.Formatter
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.MaterialTheme
@@ -24,7 +23,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -33,8 +31,11 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import androidx.work.WorkManager
-import coil3.imageLoader
+import androidx.room.withTransaction
+import com.ljyh.mei.utils.DownloadManager
+import com.ljyh.mei.AppContext
+import com.ljyh.mei.utils.deleteDownloadedArtwork
+import com.ljyh.mei.utils.withoutDownload
 import com.ljyh.mei.R
 import com.ljyh.mei.constants.DefaultImageCacheLimitMb
 import com.ljyh.mei.constants.DefaultMusicCacheLimitMb
@@ -44,14 +45,12 @@ import com.ljyh.mei.data.model.room.DownloadStatus
 import com.ljyh.mei.data.model.room.SourceType
 import com.ljyh.mei.di.AppDatabase
 import com.ljyh.mei.playback.CacheManager
-import io.github.neoruaa.glasmio.ui.GlasmioCard
-import io.github.neoruaa.glasmio.ui.GlasmioIconButton
 import io.github.neoruaa.glasmio.ui.GlasmioAlertButtonRole
 import io.github.neoruaa.glasmio.ui.GlasmioAlertButtonSpec
 import io.github.neoruaa.glasmio.ui.GlasmioAlertDialog
-import io.github.neoruaa.glasmio.scaffold.GlasmioPinnedListPage
-import io.github.neoruaa.glasmio.ui.GlasmioPopUpButton
-import io.github.neoruaa.glasmio.core.LocalGlassColors
+import com.ljyh.mei.ui.navigation.MeiloXPinnedListPage
+import io.github.neoruaa.glasmio.ui.GlasmioCard
+import io.github.neoruaa.glasmio.ui.GlasmioListRow
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.icons.SfSymbol
 import com.ljyh.mei.ui.local.LocalNavController
@@ -149,7 +148,8 @@ class StorageManagementViewModel @Inject constructor(
 
     private suspend fun measureUsage(): ManagedStorageUsage = withContext(Dispatchers.IO) {
         val downloads = database.songDao().getSongsBySource(SourceType.DOWNLOAD).first()
-            .sumOf { song -> song.path?.let(::storedContentSize) ?: 0L }
+            .sumOf { song -> song.path?.let(::storedContentSize) ?: 0L } +
+            File(context.filesDir, "download-artwork").treeSize()
         val network = listOf("media", "image_cache", "coil3_disk_cache")
             .sumOf { File(context.cacheDir, it).treeSize() }
         val temporary = listOf("download", "data")
@@ -167,11 +167,9 @@ class StorageManagementViewModel @Inject constructor(
         )
     }
 
-    private fun clearNetworkCache() {
+    private suspend fun clearNetworkCache() {
         CacheManager.clear()
-        context.imageLoader.memoryCache?.clear()
-        context.imageLoader.diskCache?.clear()
-        File(context.cacheDir, "image_cache").deleteContents()
+        AppContext.instance.clearImageCache()
     }
 
     private suspend fun clearTemporaryFiles() {
@@ -182,32 +180,25 @@ class StorageManagementViewModel @Inject constructor(
         File(context.cacheDir, "data").deleteContents()
     }
 
-    private suspend fun repairDownloads() {
+    private suspend fun repairDownloads() = database.withTransaction {
         val tasks = database.downloadDao().getAll().first()
         check(tasks.none { it.status == DownloadStatus.PENDING || it.status == DownloadStatus.DOWNLOADING }) {
             context.getString(R.string.storage_active_downloads_error)
         }
         tasks.filter { it.status == DownloadStatus.COMPLETED }.forEach { task ->
             val song = database.songDao().getSong(task.songId).first()
-            if (song?.path == null || !storedContentExists(song.path)) {
+            if (song?.path == null || song.sourceType == SourceType.LOCAL || !storedContentExists(song.path)) {
                 database.downloadDao().delete(task.songId)
-                database.songDao().updatePath(task.songId, null)
+                song?.takeIf { it.sourceType == SourceType.DOWNLOAD }?.let {
+                    database.songDao().updateSong(it.withoutDownload(context, task.songCover))
+                    if (it.path != null && database.songDao().getByPath(it.path) == null) deleteDownloadedArtwork(context, it.path)
+                }
             }
         }
     }
 
     private suspend fun deleteAllDownloads() {
-        WorkManager.getInstance(context).cancelAllWorkByTag("download")
-        database.downloadDao().getAll().first().forEach { task ->
-            database.songDao().getSong(task.songId).first()?.path?.let { path ->
-                runCatching {
-                    if (path.startsWith("content://")) context.contentResolver.delete(Uri.parse(path), null, null)
-                    else File(path).delete()
-                }
-            }
-            database.songDao().updatePath(task.songId, null)
-        }
-        database.downloadDao().deleteAll()
+        check(DownloadManager.deleteAll(context, database).await()) { context.getString(R.string.downloads_delete_failed) }
         database.downloadDao().clearPlaybackCounts()
     }
 
@@ -215,11 +206,14 @@ class StorageManagementViewModel @Inject constructor(
         context.contentResolver.query(Uri.parse(path), arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
             if (cursor.moveToFirst()) cursor.getLong(0) else 0L
         } ?: 0L
-    } else File(path).length()
+    } else fileAtPath(path).length()
 
     private fun storedContentExists(path: String): Boolean = if (path.startsWith("content://")) {
-        runCatching { context.contentResolver.openFileDescriptor(Uri.parse(path), "r")?.use { true } ?: false }.getOrDefault(false)
-    } else File(path).isFile
+        context.contentResolver.query(Uri.parse(path), arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { it.moveToFirst() } ?: true
+    } else !java.nio.file.Files.notExists(fileAtPath(path).toPath())
+
+    private fun fileAtPath(path: String) = File(if (path.startsWith("file://")) requireNotNull(Uri.parse(path).path) else path)
 
     private val StorageAction.completedMessage: Int get() = when (this) {
         StorageAction.AllCaches -> R.string.storage_all_caches_cleared
@@ -242,14 +236,17 @@ fun StorageManagementScreen(viewModel: StorageManagementViewModel = hiltViewMode
     val (imageLimitMb, setImageLimitMb) = rememberPreference(ImageCacheLimitMbKey, DefaultImageCacheLimitMb)
     val (musicLimitMb, setMusicLimitMb) = rememberPreference(MusicCacheLimitMbKey, DefaultMusicCacheLimitMb)
 
-    GlasmioPinnedListPage(
+    MeiloXPinnedListPage(
         title = stringResource(R.string.storage_management),
         onNavigateBack = navController::navigateUp,
         bottomPadding = insets.calculateBottomPadding(),
         actions = {
-            GlasmioIconButton(viewModel::refresh, enabled = !state.isBusy) {
-                SfIcon(SfSymbol.ArrowClockwise, stringResource(R.string.refresh))
-            }
+            listOf(meiloxHeaderAction(
+                key = "storage.refresh",
+                contentDescription = stringResource(R.string.refresh),
+                onClick = viewModel::refresh,
+                enabled = !state.isBusy,
+            ) { SfIcon(SfSymbol.ArrowClockwise, null) })
         },
     ) {
         item {
@@ -362,51 +359,38 @@ private fun StorageCacheLimitRow(
     enabled: Boolean,
     onSelected: (Int) -> Unit,
 ) {
-    GlasmioCard(Modifier.fillMaxWidth()) {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            SfIcon(systemName, null)
-            Text(stringResource(titleRes), modifier = Modifier.weight(1f).padding(horizontal = 13.dp, vertical = 14.dp))
-            GlasmioPopUpButton(
-                selected = selected,
-                items = values,
-                onSelected = onSelected,
-                enabled = enabled,
-                label = { limit ->
-                    if (limit >= 1024) stringResource(R.string.storage_cache_limit_gb, limit / 1024)
-                    else stringResource(R.string.storage_cache_limit_mb, limit)
-                },
-            )
-        }
-    }
+    SettingsChoice(
+        titleRes = titleRes,
+        systemName = systemName,
+        selected = selected,
+        values = values,
+        onSelected = onSelected,
+        enabled = enabled,
+        valueLabel = { limit ->
+            if (limit >= 1024) stringResource(R.string.storage_cache_limit_gb, limit / 1024)
+            else stringResource(R.string.storage_cache_limit_mb, limit)
+        },
+    )
 }
 
 @Composable
 private fun StorageUsageRow(systemName: String, titleRes: Int, bytes: Long, context: Context) {
-    GlasmioCard(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            SfIcon(systemName, null)
-            Text(stringResource(titleRes), modifier = Modifier.weight(1f).padding(horizontal = 13.dp))
-            Text(Formatter.formatFileSize(context, bytes), color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
+    GlasmioListRow(
+        title = stringResource(titleRes),
+        systemName = systemName,
+        detail = Formatter.formatFileSize(context, bytes),
+    )
 }
 
 @Composable
 private fun StorageActionRow(systemName: String, titleRes: Int, busy: Boolean, destructive: Boolean = false, onClick: () -> Unit) {
-    GlasmioCard(Modifier.fillMaxWidth(), onClick = if (busy) null else onClick) {
-        Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            SfIcon(systemName, null)
-            Text(
-                stringResource(titleRes),
-                modifier = Modifier.weight(1f).padding(horizontal = 13.dp),
-                color = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-            )
-            SfIcon("chevron.forward", null, size = 15.dp, tint = LocalGlassColors.current.separator)
-        }
-    }
+    GlasmioListRow(
+        title = stringResource(titleRes),
+        systemName = systemName,
+        enabled = !busy,
+        titleColor = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+        onClick = onClick,
+    )
 }
 
 private val StorageAction.confirmationTitle: Int get() = when (this) {

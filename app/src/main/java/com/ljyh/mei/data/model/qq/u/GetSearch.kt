@@ -30,7 +30,7 @@ data class GetSearchData(
 
     data class Req(
         @SerializedName("method")
-        val method: String = "DoSearchForQQMusicLite",
+        val method: String = "DoSearchForQQMusicMobile",
         @SerializedName("module")
         val module: String = "music.search.SearchCgiService",
         @SerializedName("param")

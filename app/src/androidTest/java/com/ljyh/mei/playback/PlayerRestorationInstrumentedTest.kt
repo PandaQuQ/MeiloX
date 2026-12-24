@@ -7,15 +7,20 @@ import android.content.ServiceConnection
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.IBinder
 import android.view.WindowInsets
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -27,15 +32,22 @@ import androidx.lifecycle.Lifecycle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.FileDataSource
+import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.ljyh.mei.MainActivity
 import com.ljyh.mei.R
+import com.ljyh.mei.constants.AllowConcurrentPlaybackKey
 import com.ljyh.mei.data.model.room.Song
 import com.ljyh.mei.data.model.room.SourceType
 import com.ljyh.mei.data.model.toMediaItem
 import com.ljyh.mei.data.model.toMediaMetadata
+import com.ljyh.mei.utils.dataStore
+import com.ljyh.mei.utils.get
 import java.io.File
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.CountDownLatch
@@ -133,6 +145,65 @@ class PlayerRestorationInstrumentedTest {
         } finally {
             connection?.let(context::unbindService)
             if (!keepFixture) silence?.delete()
+        }
+    }
+
+    @Test
+    fun bufferingCanBePausedAndRecoversAcrossPlayerSizes() {
+        val allowRead = CountDownLatch(1)
+        val fileUri = Uri.fromFile(checkNotNull(silence))
+        val dataSource = ResolvingDataSource.Factory(FileDataSource.Factory()) { request ->
+            if (!allowRead.await(60, TimeUnit.SECONDS)) throw IOException("Timed out waiting for playback to resume")
+            request.withUri(fileUri)
+        }
+        val source = ProgressiveMediaSource.Factory(dataSource).createMediaSource(item)
+        val buffering = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, context.getString(R.string.player_buffering))
+        val pause = hasContentDescription(context.getString(R.string.player_pause))
+        val mini = hasTestTag("MeiloXMiniPlayerSurface") or hasTestTag("MeiloXLandscapeMiniPlayer")
+        val player = service.player
+        val originalVolume = onMain { player.volume }
+        val handlesFocus = !context.dataStore.get(AllowConcurrentPlaybackKey, false)
+        try {
+            onMain {
+                player.setHandleAudioFocus(false)
+                player.volume = 0f
+                player.activeDeck.setMediaSource(source)
+                player.prepare()
+                player.play()
+            }
+            compose.waitUntil(10_000) { onMain { player.playbackState == Player.STATE_BUFFERING && player.playWhenReady } }
+            compose.onNode(pause and buffering).assertIsDisplayed()
+            saveScreenshot("buffering-mini-player.png")
+
+            compose.onNode(pause and buffering).performClick()
+            compose.waitUntil(5_000) { onMain { !player.playWhenReady && player.playbackState == Player.STATE_BUFFERING } }
+            compose.onNode(buffering).assertDoesNotExist()
+            compose.onNodeWithContentDescription(context.getString(R.string.player_play)).performClick()
+            compose.onNode(pause and buffering).assertIsDisplayed()
+
+            compose.onNodeWithText(TITLE).performClick()
+            compose.waitUntil(10_000) {
+                compose.onAllNodes(mini).fetchSemanticsNodes().isEmpty() &&
+                    compose.onAllNodes(pause and buffering).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNode(pause and buffering).assertIsDisplayed()
+            saveScreenshot("buffering-full-player.png")
+
+            allowRead.countDown()
+            awaitReady()
+            compose.waitUntil(5_000) { onMain { player.isPlaying } }
+            compose.onNode(buffering).assertDoesNotExist()
+            compose.onNode(pause).assertIsDisplayed()
+            onMain { compose.activity.onBackPressedDispatcher.onBackPressed() }
+            compose.waitUntil(10_000) { compose.onAllNodes(mini).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNode(pause).assertIsDisplayed()
+        } finally {
+            allowRead.countDown()
+            onMain {
+                player.pause()
+                player.setHandleAudioFocus(handlesFocus)
+                player.volume = originalVolume
+            }
         }
     }
 
@@ -262,6 +333,37 @@ class PlayerRestorationInstrumentedTest {
         }
         resumeAndPauseThroughUi()
         saveScreenshot("issue62-restored-mini-player.png")
+    }
+
+    @Test
+    fun restoredFirstTrackShowsArtworkWithoutSkipping() {
+        val cover = File.createTempFile("restored-artwork-", ".png", context.cacheDir)
+        try {
+            val bitmap = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(android.graphics.Color.BLUE)
+            cover.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            bitmap.recycle()
+
+            val persistence = PlaybackPersistence(context)
+            val snapshot = onMain { persistence.capture(service.player, service.queueTitle, false) }
+            val savedTrack = snapshot.items.single().copy(artworkUri = Uri.fromFile(cover).toString())
+            val restoredTrack = persistence.restoreItems(snapshot.copy(items = listOf(savedTrack))).single()
+            onMain { service.player.clearMediaItems() }
+            compose.activityRule.scenario.recreate()
+            onMain {
+                service.player.setMediaItem(restoredTrack, snapshot.positionMs)
+                service.player.prepare()
+            }
+
+            val artwork = hasTestTag("MeiloXMiniPlayerArtwork") or hasTestTag("LandscapeMiniArtwork")
+            compose.waitUntil(10_000) {
+                compose.onAllNodes(artwork, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNode(artwork, useUnmergedTree = true).assertIsDisplayed()
+            assertEquals(restoredTrack.mediaId, onMain { service.player.currentMediaItem?.mediaId })
+        } finally {
+            cover.delete()
+        }
     }
 
     @Test

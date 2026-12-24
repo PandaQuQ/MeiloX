@@ -14,6 +14,14 @@ import com.ljyh.mei.data.model.weapi.EveryDaySongs
 import androidx.core.net.toUri
 import com.ljyh.mei.utils.aaNowPlayingCoverUrl
 import com.ljyh.mei.utils.netease.NeteaseUtils.getResourceLink
+import com.ljyh.mei.source.api.AlbumRef
+import com.ljyh.mei.source.api.ArtistRef
+import com.ljyh.mei.source.api.ProviderIds
+import com.ljyh.mei.source.api.TrackRef
+import com.ljyh.mei.source.api.TrackRefCodec
+import com.ljyh.mei.source.api.Track
+import com.ljyh.mei.source.api.SourceAlbum
+import com.ljyh.mei.source.api.SourceArtist
 
 
 @Immutable
@@ -28,17 +36,24 @@ data class MediaMetadata(
     val tns:String?=null,
     val isPodcast: Boolean = false,
     val isLocal: Boolean = false,
+    val trackRef: TrackRef = TrackRefCodec.decode(id.toString(), isLocal, isPodcast)
+        ?: TrackRef(ProviderIds.NETEASE, id.toString()),
+    val isrc: String? = null,
+    val recordingVersion: String? = null,
+    val hasAlternateVersion: Boolean = false,
 ) {
     data class Artist(
         val id: Long,
         val name: String,
         val picUrl: String? = null,
-        val alias: List<String>? = null
+        val alias: List<String>? = null,
+        val ref: ArtistRef? = null,
     )
 
     data class Album(
         val id: Long,
-        val title: String
+        val title: String,
+        val ref: AlbumRef? = null,
     )
 
     fun toSongEntity() = SongEntity(
@@ -49,11 +64,13 @@ data class MediaMetadata(
         albumName = album.title,
         artistId = artists.firstOrNull()?.id ?: 0,
         artistName = artists.firstOrNull()?.name ?: "",
-        coverUrl = coverUrl
+        coverUrl = coverUrl,
+        trackRef = trackRef,
     )
 }
 
 const val PLACEHOLDER_URI = "https://placeholder.media"
+internal const val EXTRA_HAS_ALTERNATE_VERSION = "com.ljyh.mei.hasAlternateVersion"
 
 fun PodcastProgram.toMediaMetadata() = MediaMetadata(
     id = mainSongId ?: -id,
@@ -215,9 +232,9 @@ fun createPlaceholder(id: String): MediaItem {
 
 @OptIn(UnstableApi::class)
 fun MediaMetadata.toMediaItem() = MediaItem.Builder()
-    .setMediaId(id.toString())
-    .setUri(id.toString())
-    .setCustomCacheKey(id.toString())
+    .setMediaId(TrackRefCodec.mediaId(trackRef))
+    .setUri(TrackRefCodec.mediaId(trackRef))
+    .setCustomCacheKey(TrackRefCodec.mediaId(trackRef))
     .setTag(this)
     .setMediaMetadata(
         androidx.media3.common.MediaMetadata.Builder()
@@ -231,6 +248,11 @@ fun MediaMetadata.toMediaItem() = MediaItem.Builder()
                     ?.aaNowPlayingCoverUrl()
                     ?.toUri()
             )
+            .setExtras(Bundle().apply {
+                putLong("duration", duration)
+                putStringArrayList("artist_list", ArrayList(artists.map { it.name }))
+                if (hasAlternateVersion) putBoolean(EXTRA_HAS_ALTERNATE_VERSION, true)
+            })
             .build()
     )
     .build()
@@ -240,23 +262,81 @@ fun MediaMetadata.toMediaItem() = MediaItem.Builder()
 val MediaItem.metadata: MediaMetadata?
     get() = localConfiguration?.tag as? MediaMetadata
 
+internal val MediaItem.hasAlternateVersion: Boolean
+    get() = metadata?.hasAlternateVersion ?: (mediaMetadata.extras?.getBoolean(EXTRA_HAS_ALTERNATE_VERSION) == true)
+
+fun Track.toMediaMetadata() = MediaMetadata(
+    id = if (ref.providerId == ProviderIds.NETEASE) ref.trackId.toLongOrNull() ?: 0L else 0L,
+    title = title,
+    coverUrl = artworkUrl,
+    artists = artists.map {
+        MediaMetadata.Artist(
+            id = if (it.ref?.providerId == ProviderIds.NETEASE) it.ref.artistId.toLongOrNull() ?: 0L else 0L,
+            name = it.name,
+            ref = it.ref,
+        )
+    },
+    duration = durationMs,
+    album = MediaMetadata.Album(
+        id = if (album.ref?.providerId == ProviderIds.NETEASE) album.ref.albumId.toLongOrNull() ?: 0L else 0L,
+        title = album.title,
+        ref = album.ref,
+    ),
+    explicit = explicit,
+    isLocal = ref.providerId == ProviderIds.LOCAL,
+    trackRef = ref,
+    isrc = isrc,
+    recordingVersion = version,
+    hasAlternateVersion = hasAlternateVersion,
+)
+
+fun MediaMetadata.toSourceTrack() = Track(
+    ref = trackRef,
+    title = title,
+    artists = artists.map { SourceArtist(it.name, it.ref) },
+    album = SourceAlbum(album.title, album.ref),
+    durationMs = duration,
+    artworkUrl = coverUrl,
+    explicit = explicit,
+    isrc = isrc,
+    version = recordingVersion,
+    hasAlternateVersion = hasAlternateVersion,
+)
+
+val MediaMetadata.supportsNeteaseSongActions: Boolean
+    get() = trackRef.providerId == ProviderIds.NETEASE && !isLocal && !isPodcast &&
+        trackRef.trackId.toLongOrNull()?.let { it > 0L } == true
+
+val MediaMetadata.mediaId: String get() = TrackRefCodec.mediaId(trackRef)
+
 
 fun com.ljyh.mei.data.model.room.Song.toMediaMetadata(): MediaMetadata {
-    val songId = if (id.startsWith("local_")) {
-        // Keep device-library IDs outside the online catalog's positive ID space.
-        -(id.removePrefix("local_").toLongOrNull()?.coerceAtLeast(1L)
-            ?: id.hashCode().toLong().let { kotlin.math.abs(it).coerceAtLeast(1L) })
-    } else id.toLongOrNull() ?: id.hashCode().toLong()
+    val ref = TrackRef(providerId, providerTrackId.ifEmpty { id })
+    val songId = when (ref.providerId) {
+        ProviderIds.LOCAL -> ref.trackId.removePrefix("local_").toLongOrNull()
+            ?.takeIf { it > 0L }?.let { -it } ?: 0L
+        ProviderIds.NETEASE -> ref.trackId.toLongOrNull() ?: 0L
+        else -> 0L
+    }
     return MediaMetadata(
         id = songId,
         title = title,
         coverUrl = cover,
         artists = artist.map { name ->
-            MediaMetadata.Artist(id = name.hashCode().toLong().let { if (it < 0) -it else it }, name = name)
+            MediaMetadata.Artist(
+                id = if (ref.providerId == ProviderIds.NETEASE || ref.providerId == ProviderIds.LOCAL)
+                    name.hashCode().toLong().let { if (it < 0) -it else it } else 0L,
+                name = name,
+            )
         },
         duration = duration,
-        album = MediaMetadata.Album(id = album.hashCode().toLong().let { if (it < 0) -it else it }, title = album),
+        album = MediaMetadata.Album(
+            id = if (ref.providerId == ProviderIds.NETEASE || ref.providerId == ProviderIds.LOCAL)
+                album.hashCode().toLong().let { if (it < 0) -it else it } else 0L,
+            title = album,
+        ),
         isLocal = sourceType == com.ljyh.mei.data.model.room.SourceType.LOCAL,
+        trackRef = ref,
     )
 }
 
@@ -270,12 +350,14 @@ data class SongEntity(
     val artistName: String,
     val coverUrl: String,
     val prepare: Boolean = false,
+    val trackRef: TrackRef = TrackRefCodec.decode(id.toString())
+        ?: TrackRef(ProviderIds.NETEASE, id.toString()),
 ){
     @OptIn(UnstableApi::class)
     fun toMediaItem() = MediaItem.Builder()
-        .setMediaId(id.toString())
-        .setUri(id.toString())
-        .setCustomCacheKey(id.toString())
+        .setMediaId(TrackRefCodec.mediaId(trackRef))
+        .setUri(TrackRefCodec.mediaId(trackRef))
+        .setCustomCacheKey(TrackRefCodec.mediaId(trackRef))
         .setTag(this)
         .setMediaMetadata(
             androidx.media3.common.MediaMetadata.Builder()

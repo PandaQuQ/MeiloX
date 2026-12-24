@@ -17,6 +17,8 @@ data class ListeningStatsReport(
     val bins: List<ListeningStatsBin>,
     val isCurrent: Boolean,
     val sections: List<ListeningStatsSection> = emptyList(),
+    val partialPeriod: Boolean = false,
+    val hasPreviousPeriod: Boolean? = null,
 )
 
 data class ListeningStatsBin(

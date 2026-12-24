@@ -26,6 +26,7 @@ enum class LibraryPage(
     Songs(R.string.library_page_songs, SfSymbol.MusicNote),
     Playlists(R.string.library_page_playlists, SfSymbol.MusicNoteList),
     Albums(R.string.library_page_albums, SfSymbol.MusicNoteSquareStackFilled),
+    Artists(R.string.library_page_artists, SfSymbol.PersonFilled),
     Podcasts(R.string.library_page_podcasts, SfSymbol.Microphone, ContentFeature.Podcasts),
     Downloads(R.string.library_page_downloads, SfSymbol.Download, ContentFeature.Downloads),
     Cloud(R.string.library_page_cloud, SfSymbol.Cloud, ContentFeature.CloudMusic),
@@ -47,6 +48,7 @@ enum class AppTab(
     LibrarySongs(R.string.app_tab_library_songs, SfSymbol.Heart, LibraryPage.Songs),
     LibraryPlaylists(R.string.app_tab_library_playlists, SfSymbol.MusicNoteList, LibraryPage.Playlists),
     LibraryAlbums(R.string.library_page_albums, SfSymbol.MusicNoteSquareStackFilled, LibraryPage.Albums),
+    LibraryArtists(R.string.library_page_artists, SfSymbol.PersonFilled, LibraryPage.Artists),
     LibraryPodcasts(
         R.string.app_tab_library_podcasts,
         SfSymbol.Microphone,
@@ -87,6 +89,7 @@ enum class AppTab(
             LibrarySongs,
             LibraryPlaylists,
             LibraryAlbums,
+            LibraryArtists,
             LibraryPodcasts,
             LibraryDownloads,
             LibraryCloud,
@@ -98,6 +101,7 @@ enum class AppTab(
             LibraryPage.Songs -> LibrarySongs
             LibraryPage.Playlists -> LibraryPlaylists
             LibraryPage.Albums -> LibraryAlbums
+            LibraryPage.Artists -> LibraryArtists
             LibraryPage.Podcasts -> LibraryPodcasts
             LibraryPage.Downloads -> LibraryDownloads
             LibraryPage.Cloud -> LibraryCloud

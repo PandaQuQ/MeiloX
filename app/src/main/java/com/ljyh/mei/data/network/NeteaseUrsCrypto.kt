@@ -54,13 +54,18 @@ internal class NeteaseUrsCrypto(context: Context, appSign: String) {
     fun decryptResponse(response: JSONObject): JSONObject {
         val data = response.opt("data")
         if (data == null || data == JSONObject.NULL) return JSONObject()
+        if (data is String && data.isBlank()) return JSONObject()
         if (!response.optBoolean("enc")) return data as? JSONObject ?: JSONObject(data.toString())
+        val rawKey = response.optString("key")
+        val rawIv = response.optString("iv")
+        if (rawKey.isBlank() || rawIv.isBlank()) return JSONObject()
         val key = rsa(Cipher.DECRYPT_MODE, clientKey,
-            Base64.decode(response.getString("key"), Base64.NO_WRAP)).toString(Charsets.UTF_8).fromHex()
+            Base64.decode(rawKey, Base64.NO_WRAP)).toString(Charsets.UTF_8).fromHex()
         val iv = rsa(Cipher.DECRYPT_MODE, clientKey,
-            Base64.decode(response.getString("iv"), Base64.NO_WRAP)).toString(Charsets.UTF_8).fromHex()
-        return JSONObject(sm4(Cipher.DECRYPT_MODE, key, iv,
-            data.toString().fromHex()).toString(Charsets.UTF_8))
+            Base64.decode(rawIv, Base64.NO_WRAP)).toString(Charsets.UTF_8).fromHex()
+        val plaintext = sm4(Cipher.DECRYPT_MODE, key, iv,
+            data.toString().fromHex()).toString(Charsets.UTF_8)
+        return if (plaintext.isBlank()) JSONObject() else JSONObject(plaintext)
     }
 
     private fun rsa(mode: Int, key: Key, data: ByteArray): ByteArray {

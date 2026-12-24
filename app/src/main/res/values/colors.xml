@@ -7,6 +7,15 @@
     <color name="teal_700">#FF018786</color>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
+    <color name="ic_launcher_background">#FFFFFF</color>
+    <color name="widget_apple_title">#FFFFFF</color>
+    <color name="widget_apple_detail">#D9FFFFFF</color>
+    <color name="widget_apple_overlay">#1AFF2D55</color>
+    <color name="widget_apple_open_fill">#CCE9E9ED</color>
+    <color name="widget_apple_open_icon">#202026</color>
+    <color name="widget_apple_gradient_start">#FB5C74</color>
+    <color name="widget_apple_gradient_end">#FA233B</color>
+    <color name="widget_apple_header">#FFFFFF</color>
     <!-- Android Auto fixed brand accent (not per-cover dynamic) -->
     <color name="aa_brand_red_light">#FF3B30</color>
     <color name="aa_brand_red_dark">#FF4245</color>

@@ -12,25 +12,17 @@ import com.materialkolor.scheme.DynamicScheme
 val LastHomePageTime = longPreferencesKey("lastHomePageTime")
 val LastHomePageData_1 = stringPreferencesKey("lastHomePageData_1")
 val LastHomePageData_2 = stringPreferencesKey("lastHomePageData_2")
-val HideExplicitKey = booleanPreferencesKey("hideExplicit")
-val PauseListenHistoryKey = booleanPreferencesKey("pauseListenHistory")
-val DarkModeKey = stringPreferencesKey("darkMode")
-val PureBlackKey = booleanPreferencesKey("pureBlack")
-val PlayerTextAlignmentKey = stringPreferencesKey("playerTextAlignment")
-val SliderStyleKey = stringPreferencesKey("sliderStyle")
 
 val UserIdKey = stringPreferencesKey("userId")
 val UserNicknameKey = stringPreferencesKey("userNickname")
 val UserAvatarUrlKey = stringPreferencesKey("userAvatarUrl")
 val UserPhotoKey = stringPreferencesKey("userPhoto")
-val ShowLyricsKey = booleanPreferencesKey("showLyrics")
-val LyricVisualStyleKey = stringPreferencesKey("lyrics.visualStyle")
 val LyricTranslationEnabledKey = booleanPreferencesKey("lyrics.translationEnabled")
 val LyricRomanizationEnabledKey = booleanPreferencesKey("lyrics.romanizationEnabled")
 val LyricGlowEnabledKey = booleanPreferencesKey("lyrics.glowEnabled")
 val LyricLiftEnabledKey = booleanPreferencesKey("lyrics.liftEnabled")
 val LyricLongToneEnabledKey = booleanPreferencesKey("lyrics.longToneEnabled")
-val LyricAutoFollowEnabledKey = booleanPreferencesKey("lyrics.autoFollowEnabled")
+val LyricSourceVariantOverridesKey = stringPreferencesKey("lyrics.sourceVariantOverrides")
 val SystemLyricsEnabledKey = booleanPreferencesKey("lyrics.systemEnabled")
 val BluetoothLyricsEnabledKey = booleanPreferencesKey("lyrics.bluetoothEnabled")
 val FloatingLyricsTranslationKey = booleanPreferencesKey("floatingLyrics.showsTranslation")
@@ -48,19 +40,20 @@ val NeteaseWebSessionNoticeDismissedKey = booleanPreferencesKey("neteaseWebSessi
 val MusicQualityKey = stringPreferencesKey("musicQuality")
 
 
-val CoverStyleKey = stringPreferencesKey("coverStyle")
-val DynamicThemeKey = booleanPreferencesKey("dynamicTheme")
+val ThemeColorModeKey = stringPreferencesKey("themeColorMode")
 const val DefaultAccentColorArgb = 0xFFFF3B30L
 val AccentColorKey = longPreferencesKey("accentColor")
-const val DefaultInterfaceLetterSpacing = 0.7f
+const val DefaultInterfaceLetterSpacing = 0.4f
 const val MaxInterfaceLetterSpacing = 1.4f
 val InterfaceLetterSpacingKey = floatPreferencesKey("interfaceLetterSpacing")
 val PlayerActionKey = stringPreferencesKey("playerBottomAction")
 
 val NormalLyricTextSizeKey = stringPreferencesKey("lyricTextSize")
+val NormalLyricTextWeightKey = intPreferencesKey("lyricTextWeight")
 val NormalLyricTextBoldKey = booleanPreferencesKey("lyricTextBold")
 
 val AccompanimentLyricTextSizeKey = stringPreferencesKey("accompanimentLyricTextSize")
+val TranslationLyricTextWeightKey = intPreferencesKey("translationLyricTextWeight")
 val AccompanimentLyricTextBoldKey = booleanPreferencesKey("accompanimentLyricTextBold")
 
 val LoopPlaybackKey = booleanPreferencesKey("loopPlayback")
@@ -76,6 +69,8 @@ val RestorePlaybackPositionKey = booleanPreferencesKey("playback.restorePosition
 val RestorePlaybackStateKey = booleanPreferencesKey("playback.restoreState")
 val NotificationLeftActionKey = stringPreferencesKey("notification.leftAction")
 val NotificationRightActionKey = stringPreferencesKey("notification.rightAction")
+val QueueModesIntroDismissedKey = booleanPreferencesKey("player.queueModesIntroDismissed")
+
 val AutoMixEnabledKey = booleanPreferencesKey("autoMix.enabled")
 val AutoMixModeKey = stringPreferencesKey("autoMix.mode")
 val AutoMixDurationKey = floatPreferencesKey("autoMix.fixedDuration")
@@ -98,7 +93,6 @@ val NeteaseNmcidKey = stringPreferencesKey("neteaseNmcid")
 val NeteaseNmdiKey = stringPreferencesKey("neteaseNmdi")
 val NeteaseNmdiFinalKey = booleanPreferencesKey("neteaseNmdiFinal")
 val NeteaseNmtidKey = stringPreferencesKey("neteaseNmtid")
-val DebugKey = booleanPreferencesKey("debug")
 val DevModeKey = booleanPreferencesKey("dev_mode")
 val AndroidIdKey = stringPreferencesKey("androidId")
 
@@ -108,27 +102,29 @@ val ProgressBarStyleKey = stringPreferencesKey("progressBarStyle")
 
 val MeshFlowSpeedKey = floatPreferencesKey("meshFlowSpeed")
 val MeshRenderScaleKey = floatPreferencesKey("meshRenderScale")
-val MeshStaticModeKey = booleanPreferencesKey("meshStaticMode")
-val MeshPlayingKey = booleanPreferencesKey("meshPlaying")
+val MeshAnimationModeKey = stringPreferencesKey("meshAnimationMode")
 val MeshLowFreqVolumeKey = floatPreferencesKey("meshLowFreqVolume")
 val MeshSubdivisionKey = intPreferencesKey("meshSubdivision")
 
 val LibraryStyleKey = stringPreferencesKey("libraryStyle")
 val LibraryDefaultPageKey = stringPreferencesKey("libraryDefaultPage")
+val MergeNavigationSearchKey = booleanPreferencesKey("appearance.mergeNavigationSearch")
 val KeepBottomBarExpandedKey = booleanPreferencesKey("appearance.keepBottomBarExpanded")
+val HorizontalSafeAreaEnabledKey = booleanPreferencesKey("appearance.horizontalSafeAreaEnabled")
 val BottomFloatingContentExtraSpacingKey = intPreferencesKey("appearance.bottomFloatingContentExtraSpacing")
-const val DefaultBottomFloatingContentExtraSpacing = 8
+const val DefaultBottomFloatingContentExtraSpacing = 0
 const val MaxBottomFloatingContentExtraSpacing = 64
 val LiquidGlassEnabledKey = booleanPreferencesKey("appearance.liquidGlassEnabled")
+val LegacyApiCompatibilityNoticeShownKey = booleanPreferencesKey("appearance.legacyApiCompatibilityNoticeShown")
+val GlassDiffusionKey = floatPreferencesKey("appearance.glassDiffusion")
+val GlassHdrEffectsKey = booleanPreferencesKey("appearance.glassHdrEffects")
 val ReduceTransparencyKey = booleanPreferencesKey("appearance.reduceTransparency")
 val ColorfulDetailBackgroundsKey = booleanPreferencesKey("appearance.colorfulDetailBackgrounds")
 val PredictiveBackAnimationEnabledKey = booleanPreferencesKey("appearance.predictiveBackAnimationEnabled")
 
-val PlayerStyleKey = stringPreferencesKey("playerStyle")
 val PlayerKeepScreenOnKey = booleanPreferencesKey("player.keepScreenOn")
 val PlaylistCoverStyleKey = stringPreferencesKey("playlistCoverStyle")
 val PlaylistTrackTableHeaderKey = booleanPreferencesKey("playlistTrackTableHeader")
-val TabletAnimationStyleKey = stringPreferencesKey("tabletAnimationStyle")
 
 val DownloadPathKey = stringPreferencesKey("downloadPath")
 val DownloadQualityKey = stringPreferencesKey("downloadQuality")
@@ -169,12 +165,9 @@ enum class LibraryStyle {
     Default,
 }
 
-enum class PlayerStyle {
-    AppleMusic,
-    Classic
-}
-
 enum class AppAppearance { System, Light, Dark }
+enum class ThemeColorMode { Default, Artwork, Custom }
+enum class MeshAnimationMode { FollowPlayback, Always, Static }
 
 enum class AudioOutputMode { AudioTrack, AAudio, OpenSLES, UsbBitPerfect }
 
@@ -187,19 +180,12 @@ enum class PlaylistCoverStyle {
     FirstSongImage,
     Combination
 }
-enum class CoverStyle {
-    Circle,
-    Square
-}
 
 enum class LyricTextAlignment {
     Left,
     Center,
     Right
 }
-
-enum class LyricVisualStyle { AppleMusic, EVA, TextPV, Skyline }
-
 
 enum class MusicQuality(val text: String, val explanation: String, val labelRes: Int) {
     STANDARD("standard", "标准", R.string.track_quality_standard),
@@ -230,14 +216,39 @@ enum class DownloadQuality(val text: String, val label: String, val description:
 }
 
 enum class LyricTextSize(val text: Int) {
+    Size16(16),
+    Size17(17),
     Size18(18),
+    Size19(19),
     Size20(20),
+    Size21(21),
     Size22(22),
+    Size23(23),
     Size24(24),
+    Size25(25),
     Size26(26),
+    Size27(27),
     Size28(28),
+    Size29(29),
     Size30(30),
-    Size32(32)
+    Size31(31),
+    Size32(32),
+    Size33(33),
+    Size34(34),
+    Size35(35),
+    Size36(36),
+    Size37(37),
+    Size38(38),
+    Size39(39),
+    Size40(40),
+    Size41(41),
+    Size42(42),
+    Size43(43),
+    Size44(44),
+    Size45(45),
+    Size46(46),
+    Size47(47),
+    Size48(48)
 }
 
 enum class ProgressBarStyle(val label: String) {
@@ -245,11 +256,6 @@ enum class ProgressBarStyle(val label: String) {
     LINEAR("正常样式")   // 新写的直线样式
 }
 
-enum class TabletAnimationStyle(val label: String) {
-    SLIDE("水平滑动"),
-    CROSSFADE("渐变"),
-    ZOOM("缩放"),
-    FLIP_3D("3D翻转")
-}
-
 val FlymeStatusBarLyricsEnabledKey = booleanPreferencesKey("lyrics.flymeStatusBarEnabled")
+val PrivateFmModeKey = stringPreferencesKey("privateFm.mode")
+val PrivateFmSceneKey = stringPreferencesKey("privateFm.scene")

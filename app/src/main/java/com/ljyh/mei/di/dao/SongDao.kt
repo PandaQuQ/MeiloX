@@ -5,6 +5,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
+import androidx.room.Upsert
 import com.ljyh.mei.data.model.room.QQSong
 import com.ljyh.mei.data.model.room.Song
 import com.ljyh.mei.data.model.room.SourceType
@@ -21,8 +22,17 @@ interface SongDao {
     @Query("SELECT * FROM song WHERE path IS NOT NULL AND path != ''")
     fun getLocalSongs(): Flow<List<Song>>
 
+    @Query("SELECT path FROM song WHERE sourceType = 'LOCAL' AND path LIKE :prefix || '%'")
+    suspend fun getScannedPaths(prefix: String): List<String>
+
+    @Query("UPDATE song SET path = NULL, updatedAt = :time WHERE sourceType = 'LOCAL' AND path = :path")
+    suspend fun clearScannedPath(path: String, time: Long = System.currentTimeMillis())
+
     @Query("SELECT * FROM song WHERE path = :path LIMIT 1")
     suspend fun getByPath(path: String): Song?
+
+    @Query("SELECT EXISTS(SELECT 1 FROM song WHERE path = :path AND id != :id)")
+    suspend fun hasOtherSongAtPath(id: String, path: String): Boolean
 
     @Query("SELECT * FROM song WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): Song?
@@ -96,13 +106,13 @@ interface SongDao {
         time: Long = System.currentTimeMillis()
     )
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun insertSong(song: Song)
 
     @Update
     suspend fun updateSong(song: Song)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun insertSongs(songs: List<Song>)
 
     @Query("DELETE FROM song WHERE id = :id")

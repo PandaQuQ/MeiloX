@@ -1,10 +1,12 @@
 package com.ljyh.mei.ui.screen.search
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
@@ -34,6 +36,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.ljyh.mei.constants.SuggestionItemHeight
 import com.ljyh.mei.data.network.Resource
 import com.ljyh.mei.ui.component.SearchBarIconOffsetX
+import com.ljyh.mei.ui.navigation.MeiloXVerticalScrollBar
 import io.github.neoruaa.glasmio.icons.SfIcon
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
@@ -47,123 +50,30 @@ fun SearchScreen(
     onSearch: (String, Int) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
-    viewModel: SearchViewModel = hiltViewModel(),
+    sourceViewModel: SourceSearchViewModel = hiltViewModel(key = "source-search-choice"),
+    viewModel: SearchDiscoveryViewModel = hiltViewModel(),
 ) {
-    val searchSuggest by viewModel.searchSuggest.collectAsState()
-    val keyboardController = LocalSoftwareKeyboardController.current
-
+    val providerId by sourceViewModel.selectedProviderId.collectAsState()
+    val suggestions by viewModel.suggestions.collectAsState()
+    LaunchedEffect(sourceViewModel) { sourceViewModel.useSearchPreference() }
+    LaunchedEffect(query, providerId) { viewModel.updateInputQuery(query, providerId) }
+    androidx.compose.runtime.DisposableEffect(viewModel) { onDispose { viewModel.cancelSuggestions() } }
     val lazyListState = rememberLazyListState()
-
-    LaunchedEffect(Unit) {
-        snapshotFlow { lazyListState.isScrollInProgress }
-            .distinctUntilChanged()
-            .filter { it }
-            .collect {
-                keyboardController?.hide()
-            }
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(lazyListState) {
+        snapshotFlow { lazyListState.isScrollInProgress }.distinctUntilChanged().filter { it }.collect { keyboard?.hide() }
     }
-
-    LaunchedEffect(query) {
-        viewModel.updateInputQuery( query)
-    }
-
-    LazyColumn(
-        modifier = modifier,
-        state = lazyListState,
-        contentPadding = WindowInsets.systemBars
-            .only(WindowInsetsSides.Bottom)
-            .asPaddingValues()
-    ) {
-
-        when (val result=searchSuggest) {
-            is Resource.Loading -> {}
-            is Resource.Success -> {
-                Timber.tag("SearchSuggest").d("result: ${result.data}")
-                result.data.result.songs?.let { songs->
-                    items(
-                        items = songs,
-                        key = { it.id }
-                    ) { query ->
-                        SuggestionItem(
-                            query = query.name,
-                            type = SearchType.Song,
-                            onClick = {
-                                onSearch(query.name, SearchType.Song.type)
-                                onDismiss()
-                            },
-                            onDelete = {
-                            },
-                            onFillTextField = {
-                                onQueryChange(
-                                    TextFieldValue(
-                                        text = query.name,
-                                        selection = TextRange(query.name.length)
-                                    )
-                                )
-                            },
-                            modifier = Modifier.animateItem()
-                        )
-                    }
-                }
-
-                result.data.result.artists?.let { artists->
-                    items(
-                        items = artists,
-                        key = { it.id }
-                    ) { query ->
-                        SuggestionItem(
-                            query = query.name,
-                            type = SearchType.Artist,
-                            onClick = {
-                                onSearch(query.name, SearchType.Artist.type)
-                                onDismiss()
-                            },
-                            onDelete = {
-                            },
-                            onFillTextField = {
-                                onQueryChange(
-                                    TextFieldValue(
-                                        text = query.name,
-                                        selection = TextRange(query.name.length)
-                                    )
-                                )
-                            },
-                            modifier = Modifier.animateItem()
-                        )
-                    }
-                }
-
-                result.data.result.albums?.let { albums->
-                    items(
-                        items = albums,
-                        key = { it.id }
-                    ) { query ->
-                        SuggestionItem(
-                            query = query.name,
-                            type = SearchType.Album,
-                            onClick = {
-                                onSearch(query.name, SearchType.Album.type)
-                                onDismiss()
-                            },
-                            onDelete = {
-                            },
-                            onFillTextField = {
-                                onQueryChange(
-                                    TextFieldValue(
-                                        text = query.name,
-                                        selection = TextRange(query.name.length)
-                                    )
-                                )
-                            },
-                            modifier = Modifier.animateItem()
-                        )
-                    }
-                }
-
+    val bottomInset = WindowInsets.systemBars.only(WindowInsetsSides.Bottom).asPaddingValues()
+    Box(modifier) {
+        LazyColumn(modifier = Modifier.fillMaxSize(), state = lazyListState, contentPadding = bottomInset) {
+            items(suggestions, key = { "${it.type.name}:${it.id}" }) { suggestion ->
+                SuggestionItem(query = suggestion.name, type = suggestion.type,
+                    onClick = { onSearch(suggestion.name, suggestion.type.type); onDismiss() },
+                    onFillTextField = { onQueryChange(TextFieldValue(suggestion.name, selection = TextRange(suggestion.name.length))) },
+                    modifier = Modifier.animateItem())
             }
-
-            is Resource.Error -> {}
         }
+        MeiloXVerticalScrollBar(lazyListState, Modifier.align(Alignment.CenterEnd), trackPadding = bottomInset)
     }
 }
 

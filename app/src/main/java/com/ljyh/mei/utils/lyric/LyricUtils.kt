@@ -1,10 +1,16 @@
 package com.ljyh.mei.utils.lyric
 
+import com.ljyh.mei.data.model.Lyric
+import com.ljyh.mei.data.model.MediaMetadata
+import com.ljyh.mei.data.model.wordTimedTranslation
+import com.ljyh.mei.source.api.ProviderIds
 import com.ljyh.mei.ui.model.LyricData
 import com.ljyh.mei.ui.model.LyricSource
 import com.ljyh.mei.ui.model.LyricSourceData
 import com.ljyh.mei.ui.model.LyricVariant
-import timber.log.Timber
+import com.mocharealm.accompanist.lyrics.core.model.SyncedLyrics
+import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeLine
+import com.mocharealm.accompanist.lyrics.core.model.synced.SyncedLine
 
 fun createDefaultLyricData(
     message: String,
@@ -25,22 +31,27 @@ internal fun selectLyricUpdate(
     candidate: LyricData,
     sourcesFinished: Boolean,
     alignmentFinished: Boolean,
+    durationMs: Long = 0,
+    nativeSource: LyricSource? = null,
+    priorityOrder: List<LyricVariant>? = null,
 ): LyricData {
     if (candidate == current) return current
-    val currentPriority = current.displayPriority()
-    val candidatePriority = candidate.displayPriority()
-    if (candidatePriority == 0) {
-        if (currentPriority > 0 || !sourcesFinished) return current
-        return if (candidate.lyricLine.lines.isEmpty()) {
-            createDefaultLyricData("没有歌词")
-        } else candidate
+    val currentQuality = current.lyricQuality(durationMs, nativeSource)
+    val candidateQuality = candidate.lyricQuality(durationMs, nativeSource)
+    if (candidateQuality == null) {
+        if (currentQuality != null || !sourcesFinished) return current
+        return if (candidate.source == LyricSource.Empty && candidate.lyricLine.lines.isNotEmpty()) candidate
+        else createDefaultLyricData("没有歌词", isPureMusic = candidate.isPureMusic)
     }
-    if (candidatePriority < currentPriority) return current
-    if (candidatePriority == currentPriority && !alignmentFinished) return current
+    if (currentQuality != null) {
+        val comparison = compareLyricChoices(candidate, candidateQuality, current, currentQuality, priorityOrder)
+        if (comparison < 0) return current
+        if (comparison == 0 && !alignmentFinished) return current
+    }
     return candidate
 }
 
-/** A manual choice bypasses automatic source priority without changing source data. */
+/** Keep the requested recording and format even when their quality differs from the automatic choice. */
 internal fun selectPreferredLyricUpdate(
     current: LyricData,
     candidate: LyricData,
@@ -48,142 +59,78 @@ internal fun selectPreferredLyricUpdate(
     sourcesFinished: Boolean,
     alignmentFinished: Boolean,
     preferredVariant: LyricVariant? = null,
+    durationMs: Long = 0,
+    nativeSource: LyricSource? = null,
+    priorityOrder: List<LyricVariant>? = null,
 ): LyricData {
-    val variantChanged = preferredVariant != null && lyricVariantOf(candidate) == preferredVariant &&
-        lyricVariantOf(current) != preferredVariant
-    val previous = if ((preferredSource != null && current.source != preferredSource) || variantChanged) {
-        createDefaultLyricData("歌词加载中", source = LyricSource.Loading)
-    } else current
-    return selectLyricUpdate(previous, candidate, sourcesFinished, alignmentFinished)
-}
-
-internal fun selectLyricSources(
-    sources: List<LyricSourceData>,
-    preferredSource: LyricSource?,
-): List<LyricSourceData> = if (preferredSource == null) sources else sources.filter {
-    it.source == preferredSource
-}
-
-private fun LyricData.displayPriority(): Int {
-    if (lyricLine.lines.isEmpty()) return 0
-    return when (source) {
-        LyricSource.AM -> 5
-        LyricSource.NetEaseCloudMusic -> if (isVerbatim) 4 else 2
-        LyricSource.QQMusic -> if (isVerbatim) 3 else 1
-        LyricSource.Empty, LyricSource.Loading -> 0
+    val previous = current.takeIf {
+        it.source == LyricSource.Loading || it.source == LyricSource.Empty ||
+            it.matchesLyricPreference(preferredSource, preferredVariant)
+    } ?: createDefaultLyricData("歌词加载中", source = LyricSource.Loading)
+    val matching = candidate.takeIf {
+        it.source == LyricSource.Loading || it.source == LyricSource.Empty ||
+            it.matchesLyricPreference(preferredSource, preferredVariant)
+    } ?: createDefaultLyricData("没有歌词", isPureMusic = candidate.isPureMusic)
+    if (matching == previous) return previous
+    if (preferredVariant != null && alignmentFinished && lyricVariantOf(matching) == preferredVariant &&
+        matching.lyricQuality(0, nativeSource) != null
+    ) {
+        return matching
     }
-}
-
-fun mergeLyrics(sources: List<LyricSourceData>, isPureMusic: Boolean = false): LyricData {
-//    Timber.tag("LyricUtils").d("mergeLyrics: $sources")
-    // 找到 NetEase 的逐字歌词（yrc + tlyric）
-    val amSource = sources.filterIsInstance<LyricSourceData.AM>().firstOrNull()
-    if (amSource != null) {
-        val a = amSource.lyric
-        Timber.tag("LyricUtils").d("TMLL")
-        return LyricData(
-            isVerbatim = true,
-            isPureMusic = isPureMusic,
-            source = LyricSource.AM,
-            lyricLine = TTMLParser().parse(a)
-        )
-    }
-    val neteaseSource = sources.filterIsInstance<LyricSourceData.NetEase>().firstOrNull()
-    if (neteaseSource != null) {
-        val n = neteaseSource.lyric
-        val yrc = n.yrc?.lyric
-        if (!yrc.isNullOrBlank()) {
-            val translation = n.ytlrc?.lyric ?: n.tlyric?.lyric
-            val yrcContent = yrc.trim()
-            val hasYrcLines = yrcContent.lines().any { line ->
-                val trimmed = line.trim()
-                trimmed.startsWith("[") && trimmed.contains("]") && trimmed.contains("(")
-            }
-            if (hasYrcLines && translation != null) {
-                Timber.tag("LyricUtils").d("yrc and tlyric")
-                return LyricData(
-                    isVerbatim = true,
-                    isPureMusic = isPureMusic,
-                    source = LyricSource.NetEaseCloudMusic,
-                    lyricLine = attachPhonetics(YRCParser.parse(yrc, translation), n.romalrc?.lyric)
-                )
-            }
-        }
-    }
-
-    // 如果 NetEase 没有逐字，再看 QQ 的逐字（qq.lyric + qq.trans）
-    val qqSource = sources.filterIsInstance<LyricSourceData.QQMusic>().firstOrNull()
-    if (qqSource != null) {
-        val q = qqSource.lyric
-        if (qqSource.isQRC && q.lyric.isNotBlank()) {
-            Timber.tag("LyricUtils").d("qq.lyric and qq.trans")
-            return LyricData(
-                isVerbatim = true,
-                isPureMusic = isPureMusic,
-                source = LyricSource.QQMusic,
-                lyricLine = attachPhonetics(QRCParser.parse(q.lyric, q.trans), q.roma)
-            )
-        }
-        // 有些情况下 QQ 有逐字但没有 trans（视为非完整逐字），上面判断要求 trans 存在
-    }
-
-    // ===== 没有任何逐字歌词，按源优先回退 =====
-    // 1) NetEase 非逐字（LRC）
-    if (neteaseSource != null) {
-        val n = neteaseSource.lyric
-        val lrc = n.lrc?.lyric
-        if (!lrc.isNullOrBlank()) {
-            Timber.tag("LyricUtils").d("NetEase LRC")
-            return LyricData(
-                isVerbatim = false,
-                isPureMusic = isPureMusic,
-                source = LyricSource.NetEaseCloudMusic,
-                lyricLine = attachPhonetics(LRCParser.parse(lrc, n.tlyric?.lyric), n.romalrc?.lyric)
-            )
-        }
-    }
-
-    // 2) QQ 非逐字（LRC）
-    if (qqSource != null) {
-        val q = qqSource.lyric
-        val lrcText = qqSource.lrcContent ?: q.lyric
-        if (lrcText.isNotBlank()) {
-            Timber.tag("LyricUtils").d("QQ LRC")
-            return LyricData(
-                isVerbatim = false,
-                isPureMusic = isPureMusic,
-                source = LyricSource.QQMusic,
-                lyricLine = attachPhonetics(LRCParser.parse(lrcText, q.trans), q.roma)
-            )
-        }
-    }
-
-    // 都没有，返回默认
-    Timber.tag("LyricUtils").d("no lyric")
-    return createDefaultLyricData(
-        if (isPureMusic) "纯音乐，请欣赏" else "没有歌词",
-        isPureMusic = isPureMusic,
-        source = LyricSource.Empty
+    return selectLyricUpdate(
+        previous, matching, sourcesFinished, alignmentFinished,
+        durationMs = if (preferredVariant == null) durationMs else 0,
+        nativeSource = nativeSource,
+        priorityOrder = priorityOrder,
     )
 }
 
+internal fun MediaMetadata.nativeLyricSource(): LyricSource? = when (trackRef.providerId) {
+    ProviderIds.NETEASE -> LyricSource.NetEaseCloudMusic
+    "qqmusic" -> LyricSource.QQMusic
+    ProviderIds.LOCAL -> null
+    else -> LyricSource.Provider
+}
+
+internal fun Lyric.parseNetEaseLrc(lrc: String): SyncedLyrics =
+    cloudLineLyrics ?: LRCParser.parse(lrc, tlyric?.lyric)
+
+internal fun Lyric.parseNetEaseYrc(yrc: String): SyncedLyrics {
+    val lyrics = YRCParser.parse(yrc, wordTimedTranslation)
+    val cloud = cloudLineLyrics ?: return lyrics
+    val translatedLines = cloud.lines.filterIsInstance<SyncedLine>()
+        .filter { it.translation != null }.associateBy { it.start }
+    return lyrics.copy(lines = lyrics.lines.map { line ->
+        val translated = translatedLines[line.start]
+        if (translated != null && line is KaraokeLine.MainKaraokeLine && line.duration > 1 &&
+            line.syllables.joinToString("") { it.content }.trim() == translated.content
+        ) {
+            line.copy(translation = translated.translation)
+        } else line
+    })
+}
+
+fun mergeLyrics(
+    sources: List<LyricSourceData>,
+    isPureMusic: Boolean = false,
+    durationMs: Long = 0,
+    nativeSource: LyricSource? = null,
+    priorityOrder: List<LyricVariant>? = null,
+): LyricData = selectAutomaticLyric(buildLyricVariants(sources, isPureMusic), durationMs, nativeSource, priorityOrder)
+    ?: createDefaultLyricData(
+        if (isPureMusic) "纯音乐，请欣赏" else "没有歌词",
+        isPureMusic = isPureMusic,
+    )
+
 
 fun String.parseAsTime(): Int {
+    // A one-, two-, or three-digit fraction represents tenths, hundredths, or milliseconds.
+    fun fractionMillis(part: String): Int = part.padEnd(3, '0').take(3).toIntOrNull() ?: 0
+
     fun parseSecondsAndMillis(part: String): Int {
         val timeParts = part.split('.', limit = 2)
-        val seconds = timeParts[0].toIntOrNull()?.times(1000) ?: 0
-
-        // If there's no millisecond part, return seconds only.
-        if (timeParts.size == 1) return seconds
-
-        val millisStr = timeParts[1]
-        // Pad the string to 3 digits on the right with '0'.
-        // "4" -> "400", "45" -> "450", "456" -> "456"
-        // Then take the first 3 characters to handle overly long inputs like "4567".
-        val normalizedMillisStr = millisStr.padEnd(3, '0').substring(0, 3)
-        val millis = normalizedMillisStr.toIntOrNull() ?: 0
-
-        return seconds + millis
+        val secondsMs = timeParts[0].toIntOrNull()?.times(1_000) ?: 0
+        return secondsMs + fractionMillis(timeParts.getOrElse(1) { "" })
     }
 
     return try {
@@ -197,11 +144,10 @@ fun String.parseAsTime(): Int {
                     val secondsAndMillis = parseSecondsAndMillis(parts[2])
                     hours + minutes + secondsAndMillis
                 } else {
-                    // Format: MM:SS:CC (LRC with colon-separated centiseconds)
+                    // Format: MM:SS:ff or MM:SS:fff (LRC with a colon-delimited fraction)
                     val minutes = parts[0].toIntOrNull()?.times(60 * 1000) ?: 0
                     val seconds = parts[1].toIntOrNull()?.times(1000) ?: 0
-                    val centis = parts[2].toIntOrNull()?.times(10) ?: 0
-                    minutes + seconds + centis
+                    minutes + seconds + fractionMillis(parts[2])
                 }
             }
 

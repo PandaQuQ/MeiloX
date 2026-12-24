@@ -1,5 +1,6 @@
 package com.ljyh.mei.ui.screen.main.library.component
 
+import com.ljyh.mei.ui.component.home.homeArtworkBorder
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -14,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import coil3.compose.AsyncImage
 import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.core.LocalGlassColors
@@ -26,15 +28,18 @@ fun LibraryGridItem(
     cover: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    titleStyle: androidx.compose.ui.text.TextStyle = IosTypography.body,
+    captionSpacing: Dp = 12.dp,
 ) {
     Column(
         modifier = modifier
             .clickable { onClick() }
     ) {
+        val coverShape = ContinuousRoundedRectangle(10.dp)
         Card(
-            shape = ContinuousRoundedRectangle(10.dp),
+            shape = coverShape,
             elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-            modifier = Modifier.aspectRatio(1f)
+            modifier = Modifier.aspectRatio(1f).homeArtworkBorder(coverShape)
         ) {
             AsyncImage(
                 model = cover,
@@ -44,11 +49,11 @@ fun LibraryGridItem(
             )
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(captionSpacing))
 
         Text(
             text = title,
-            style = IosTypography.body,
+            style = titleStyle,
             color = LocalGlassColors.current.content,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis

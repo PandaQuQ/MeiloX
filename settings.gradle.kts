@@ -40,11 +40,11 @@ dependencyResolutionManagement {
 rootProject.name = "music"
 include(":app")
 
-// Local and CI source builds use a sibling checkout; CI provisions its pinned revision.
+// Local and CI source builds use a sibling checkout; CI provisions its revision.
 if (providers.gradleProperty("glasmio.source").orNull == "true") {
-    val glasmioDirectory = file("../Glasmio")
+    val glasmioDirectory = file(providers.gradleProperty("glasmio.sourceDir").getOrElse("../Glasmio"))
     require(glasmioDirectory.resolve("settings.gradle.kts").isFile) {
-        "-Pglasmio.source=true requires a Glasmio checkout beside MeiloX."
+        "-Pglasmio.source=true requires Glasmio source at $glasmioDirectory."
     }
     includeBuild(glasmioDirectory)
 }

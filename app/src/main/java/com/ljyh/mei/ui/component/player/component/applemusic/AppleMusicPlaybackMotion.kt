@@ -16,6 +16,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -23,10 +24,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.util.lerp
+import androidx.media3.common.Player
+import com.ljyh.mei.R
+import com.ljyh.mei.ui.component.MeiloXProgressIndicator
+import kotlin.math.roundToInt
 import io.github.neoruaa.glasmio.icons.SfIcon
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -38,19 +46,38 @@ internal fun appleMusicPlaybackSpec(isPlaying: Boolean) = if (isPlaying) {
 }
 
 @Composable
-internal fun rememberAppleMusicPlaybackScale(isPlaying: Boolean, expanded: Boolean): State<Float> {
+internal fun rememberAppleMusicPlaybackScale(
+    isPlaying: Boolean,
+    expanded: Boolean,
+    pausedScale: Float = 0.75f,
+): State<Float> {
     // Normalize the motion so Flamingo's completion threshold survives our smaller size change.
     val pausedFraction = animateFloatAsState(
         targetValue = if (isPlaying) 0f else 1f,
         animationSpec = if (expanded) appleMusicPlaybackSpec(isPlaying) else snap(),
         label = "AppleMusicPlaybackFraction",
     )
-    return remember(pausedFraction) { derivedStateOf { 1f - 0.25f * pausedFraction.value } }
+    return remember(pausedFraction, pausedScale) {
+        derivedStateOf { 1f - (1f - pausedScale) * pausedFraction.value }
+    }
+}
+
+private const val BufferingSymbol = "progress.indicator"
+
+internal fun playbackControlSymbol(
+    playbackState: Int,
+    playWhenReady: Boolean,
+    endedSymbol: String = "arrow.counterclockwise",
+): String = when {
+    playbackState == Player.STATE_ENDED -> endedSymbol
+    !playWhenReady -> "play.fill"
+    playbackState == Player.STATE_BUFFERING -> BufferingSymbol
+    else -> "pause.fill"
 }
 
 @Composable
 internal fun AppleMusicPlayPauseIcon(systemName: String) {
-    AppleMusicPlayPauseMotionContent(systemName, Modifier.size(44.dp)) { icon ->
+    AppleMusicPlayPauseMotionContent(systemName, size = 44.dp, tint = Color.White) { icon ->
         SfIcon(
             systemName = icon,
             contentDescription = null,
@@ -64,21 +91,32 @@ internal fun AppleMusicPlayPauseIcon(systemName: String) {
 @Composable
 internal fun AppleMusicPlayPauseMotionContent(
     systemName: String,
-    modifier: Modifier = Modifier,
+    size: Dp,
+    tint: Color,
     content: @Composable (String) -> Unit,
 ) {
     val motion = remember { AppleMusicPlayPauseMotion(systemName) }
     LaunchedEffect(systemName) { motion.animateTo(systemName) }
+    val status = if (systemName == BufferingSymbol) {
+        val buffering = stringResource(R.string.player_buffering)
+        Modifier.semantics { stateDescription = buffering }
+    } else Modifier
     Box(
-        modifier.graphicsLayer {
+        Modifier.size(size).then(status).graphicsLayer {
             scaleX = motion.scale.value
             scaleY = motion.scale.value
         },
         contentAlignment = Alignment.Center,
     ) {
         motion.layers.forEach { layer ->
-            Box(Modifier.graphicsLayer { alpha = layer.opacity.value }) {
-                content(layer.icon)
+            key(layer.icon) {
+                Box(Modifier.graphicsLayer { alpha = layer.opacity.value }) {
+                    if (layer.icon == BufferingSymbol) {
+                        MeiloXProgressIndicator(Modifier.clearAndSetSemantics { }, color = tint, size = size)
+                    } else {
+                        content(layer.icon)
+                    }
+                }
             }
         }
     }
@@ -138,6 +176,7 @@ internal data class AppleMusicSkipFrame(
 
 // Positions use the resting triangle spacing: left = 0, right = 1.
 // Samples follow the first click in VID_20261023_021243.mp4, including its rebound.
+// Omit the repeated 120ms sample so motion continues from 100ms to 160ms.
 private val AppleMusicSkipSamples = listOf(
     0 to AppleMusicSkipFrame(
         AppleMusicSkipTriangle(-0.5f, 0f, 0f),
@@ -165,11 +204,6 @@ private val AppleMusicSkipSamples = listOf(
         AppleMusicSkipTriangle(1.326f, 0.125f, 0.14f),
     ),
     100 to AppleMusicSkipFrame(
-        AppleMusicSkipTriangle(-0.154f, 0.525f, 0.84f),
-        AppleMusicSkipTriangle(0.561f, 0.9f, 1f),
-        AppleMusicSkipTriangle(1.36f, 0f, 0f),
-    ),
-    120 to AppleMusicSkipFrame(
         AppleMusicSkipTriangle(-0.154f, 0.525f, 0.84f),
         AppleMusicSkipTriangle(0.561f, 0.9f, 1f),
         AppleMusicSkipTriangle(1.36f, 0f, 0f),
@@ -206,23 +240,72 @@ private val AppleMusicSkipSamples = listOf(
     ),
 )
 
+// Shape-preserving tangents smooth velocity across samples without adding extrema.
+private val AppleMusicSkipTangents = AppleMusicSkipSamples.indices.map { index ->
+    fun tangent(value: (AppleMusicSkipFrame) -> Float): Float {
+        if (index == 0 || index == AppleMusicSkipSamples.lastIndex) return 0f
+        val (previousTime, previous) = AppleMusicSkipSamples[index - 1]
+        val (time, current) = AppleMusicSkipSamples[index]
+        val (nextTime, next) = AppleMusicSkipSamples[index + 1]
+        val before = (time - previousTime).toFloat()
+        val after = (nextTime - time).toFloat()
+        val incoming = (value(current) - value(previous)) / before
+        val outgoing = (value(next) - value(current)) / after
+        if (incoming * outgoing <= 0f) return 0f
+        val firstWeight = 2f * after + before
+        val secondWeight = after + 2f * before
+        return (firstWeight + secondWeight) / (firstWeight / incoming + secondWeight / outgoing)
+    }
+    AppleMusicSkipFrame(
+        AppleMusicSkipTriangle(tangent { it.entering.position }, tangent { it.entering.scale }, tangent { it.entering.alpha }),
+        AppleMusicSkipTriangle(tangent { it.moving.position }, tangent { it.moving.scale }, tangent { it.moving.alpha }),
+        AppleMusicSkipTriangle(tangent { it.exiting.position }, tangent { it.exiting.scale }, tangent { it.exiting.alpha }),
+    )
+}
+
 internal fun appleMusicSkipFrame(fraction: Float): AppleMusicSkipFrame {
     val millis = fraction.coerceIn(0f, 1f) * AppleMusicSkipDurationMillis
     val next = AppleMusicSkipSamples.indexOfFirst { it.first >= millis }
     if (next == 0) return AppleMusicSkipSamples.first().second
     val (startTime, start) = AppleMusicSkipSamples[next - 1]
     val (endTime, end) = AppleMusicSkipSamples[next]
-    val progress = (millis - startTime) / (endTime - startTime)
-    fun interpolate(a: AppleMusicSkipTriangle, b: AppleMusicSkipTriangle) = AppleMusicSkipTriangle(
-        position = lerp(a.position, b.position, progress),
-        scale = lerp(a.scale, b.scale, progress),
-        alpha = lerp(a.alpha, b.alpha, progress),
+    val duration = (endTime - startTime).toFloat()
+    val t = (millis - startTime) / duration
+    val t2 = t * t
+    val t3 = t2 * t
+    fun value(a: Float, b: Float, startSlope: Float, endSlope: Float): Float = (
+        (2f * t3 - 3f * t2 + 1f) * a + (-2f * t3 + 3f * t2) * b +
+            (t3 - 2f * t2 + t) * duration * startSlope + (t3 - t2) * duration * endSlope
+        ).coerceIn(minOf(a, b), maxOf(a, b))
+    fun interpolate(
+        a: AppleMusicSkipTriangle,
+        b: AppleMusicSkipTriangle,
+        startSlope: AppleMusicSkipTriangle,
+        endSlope: AppleMusicSkipTriangle,
+    ) = AppleMusicSkipTriangle(
+        position = value(a.position, b.position, startSlope.position, endSlope.position),
+        scale = value(a.scale, b.scale, startSlope.scale, endSlope.scale),
+        alpha = value(a.alpha, b.alpha, startSlope.alpha, endSlope.alpha),
     )
+    val startSlope = AppleMusicSkipTangents[next - 1]
+    val endSlope = AppleMusicSkipTangents[next]
     return AppleMusicSkipFrame(
-        entering = interpolate(start.entering, end.entering),
-        moving = interpolate(start.moving, end.moving),
-        exiting = interpolate(start.exiting, end.exiting),
+        interpolate(start.entering, end.entering, startSlope.entering, endSlope.entering),
+        interpolate(start.moving, end.moving, startSlope.moving, endSlope.moving),
+        interpolate(start.exiting, end.exiting, startSlope.exiting, endSlope.exiting),
     )
+}
+
+internal class AppleMusicSkipMotion(initialClickCount: Int = 0) {
+    val travel = Animatable(initialClickCount.toFloat())
+
+    suspend fun animateTo(clickCount: Int) {
+        val remaining = clickCount.toFloat() - travel.value
+        if (remaining <= 0f) return
+        // Each exchange keeps the same speed when another click extends the target.
+        val duration = (remaining * AppleMusicSkipDurationMillis).roundToInt().coerceAtLeast(1)
+        travel.animateTo(clickCount.toFloat(), tween(duration, easing = LinearEasing))
+    }
 }
 
 @Composable
@@ -233,11 +316,9 @@ internal fun AppleMusicSkipIcon(
     tint: Color = Color.White,
     weight: FontWeight = FontWeight.Normal,
 ) {
-    val travel = remember { Animatable(clickCount.toFloat()) }
-    val frame = remember { derivedStateOf { appleMusicSkipFrame(travel.value % 1f) } }
-    LaunchedEffect(clickCount) {
-        travel.animateTo(clickCount.toFloat(), tween(AppleMusicSkipDurationMillis, easing = LinearEasing))
-    }
+    val motion = remember { AppleMusicSkipMotion(clickCount) }
+    val frame = remember { derivedStateOf { appleMusicSkipFrame(motion.travel.value % 1f) } }
+    LaunchedEffect(clickCount) { motion.animateTo(clickCount) }
     Box(Modifier.size(size).graphicsLayer { scaleX = if (forward) 1f else -1f }) {
         repeat(3) { triangle ->
             // Use whole SF triangles: clipping a double glyph cuts through its tips.
